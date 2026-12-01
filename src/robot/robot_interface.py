@@ -13,6 +13,7 @@ import numpy as np
 
 from reforge_core.hw_interfaces.arm_client import ArmClient
 from reforge_core.hw_interfaces.imu_recorder import ImuRecorder
+from reforge_core.calibration.paths import subsystem_path
 
 from .grpc_transport import YaskawaGrpcTransport
 from .motion import YaskawaMotionClient
@@ -70,8 +71,18 @@ FULL_STRETCH_POSE_OVERRIDE = None
 
 # General constants
 IS_DEGREES = False  # ArmClient-facing values are radians.
-DATA_LOCATION_PREFIX = "src/robot/data"  # {~.~} [CHANGE TO LOCATION DESIRED - will be robot/DATA_LOCATION_PREFIX/*]
-SIM_DATA_LOCATION_PREFIX = str(Path(__file__).resolve().parent / "data" / "sim")
+subsystem_id: str | None = None
+subsystem_id_values: tuple[str, ...] | None = None
+DATA_LOCATION_PREFIX = str(
+    subsystem_path("src/robot/data", subsystem_id, subsystem_id_values)
+)  # {~.~} [CHANGE TO LOCATION DESIRED - will be robot/DATA_LOCATION_PREFIX/*]
+SIM_DATA_LOCATION_PREFIX = str(
+    subsystem_path(
+        Path(__file__).resolve().parent / "data" / "sim",
+        subsystem_id,
+        subsystem_id_values,
+    )
+)
 DEFAULT_TCP_PAYLOAD = 0.0  # {~.~} [CHANGE IF THE DEFAULT PAYLOAD IS NON_ZERO]
 TCP_LINK_NAME = "tool0"
 
@@ -158,6 +169,9 @@ class RobotInterface(ArmClient):
         The robot software development kit is installed and the Unified Robot
         Description Format file path is valid.
     """
+
+    subsystem_id: str | None = subsystem_id
+    subsystem_id_values: tuple[str, ...] | None = subsystem_id_values
 
     def __init__(
         self,
