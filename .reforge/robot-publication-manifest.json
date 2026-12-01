@@ -503,19 +503,19 @@
     },
     "src/robot/robot_interface.py": {
       "mode": 420,
-      "sha256": "0e2a236702904b7f1a7fa62ef7a05d216f08728baa83bdfffe448da28bbbf845",
+      "sha256": "f0028b7259c67a1c777c995e5e861292b67e7d98555cc08888b8d518694f07e5",
       "sources": [
         {
-          "sha256": "0e2a236702904b7f1a7fa62ef7a05d216f08728baa83bdfffe448da28bbbf845"
+          "sha256": "f0028b7259c67a1c777c995e5e861292b67e7d98555cc08888b8d518694f07e5"
         }
       ]
     },
     "src/robot/run.py": {
       "mode": 420,
-      "sha256": "f4aa9c8ace239e33d4a957a0dcb10f3c996d6281718dae2de377b783101748ee",
+      "sha256": "0cf17c17dbf146553c7618073654c48499403753f508e5ba240c7b93e52451f2",
       "sources": [
         {
-          "sha256": "f4aa9c8ace239e33d4a957a0dcb10f3c996d6281718dae2de377b783101748ee"
+          "sha256": "0cf17c17dbf146553c7618073654c48499403753f508e5ba240c7b93e52451f2"
         }
       ]
     },
@@ -564,6 +564,6 @@
     "url": "https://files.pythonhosted.org/packages/b9/11/4b4061f0dad7d20951e843d390b7409d4e335c259efe34de8a2f036e1152/reforge_core-2.0.22-cp311-cp311-manylinux_2_28_x86_64.whl"
   },
   "source_input_basis": "working_tree",
-  "source_revision": "883eb1d20924e679f95a242c6cbe3e7f0c04df6c",
+  "source_revision": "fb736f540bccf49e7b00a11b44e22ede91178376",
   "target": "ufactory_xarm"
 }
