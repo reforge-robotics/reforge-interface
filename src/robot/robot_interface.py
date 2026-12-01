@@ -12,6 +12,7 @@ import numpy as np
 
 from reforge_core.hw_interfaces.arm_client import ArmClient
 from reforge_core.hw_interfaces.imu_recorder import ImuRecorder
+from reforge_core.calibration.paths import subsystem_path
 
 # ------NOTES-----
 # 1. Where you see the #{~.~} symbol, you need to make a change. Use Ctrl+F to find all instances.
@@ -21,6 +22,7 @@ from reforge_core.hw_interfaces.imu_recorder import ImuRecorder
 #      FULL_STRETCH_SHOULDER_ANGLE, FULL_STRETCH_XYZ, FULL_STRETCH_QUAT, and FULL_STRETCH_JOINTS constants
 #   c. Change the IS_DEGREES constant if the robot uses degrees instead of radians
 #   d. Change the code in the REQUIRED METHODS section to use the robot's SDK
+#   e. If the robot has independently selected subsystems, configure subsystem_id and subsystem_id_values below.
 # 2. The REQUIRED METHODS section contains methods that must be implemented for the robot to work with the
 #    system identification and calibration workflow. The rest of the methods are pre-defined and should not
 #    need to be changed.
@@ -49,8 +51,24 @@ FULL_STRETCH_POSE_OVERRIDE = None  # {~.~} list of home pose (xyz and quaternion
 
 # General constants
 IS_DEGREES = False  # {~.~} [CHANGE TO TRUE IF ROBOT USES DEGREES]
-DATA_LOCATION_PREFIX = "src/robot/data"  # {~.~} [CHANGE TO LOCATION DESIRED - will be robot/DATA_LOCATION_PREFIX/*]
-SIM_DATA_LOCATION_PREFIX = str(Path(__file__).resolve().parent / "data" / "sim")
+# For a single-subsystem robot, keep None/None to preserve its existing paths
+# and unscoped data. For multiple subsystems, set subsystem_id to the selected
+# subsystem and subsystem_id_values to all supported IDs, for example
+# ("left", "right"). Derive hardware, URDF/TCP, and local path choices from
+# this one ID; do not add a second selector. Per-subsystem joint indices stay
+# local to that subsystem. subsystem_path validates these declarations.
+subsystem_id: str | None = None
+subsystem_id_values: tuple[str, ...] | None = None
+DATA_LOCATION_PREFIX = str(
+    subsystem_path("src/robot/data", subsystem_id, subsystem_id_values)
+)  # {~.~} [CHANGE TO LOCATION DESIRED - will be robot/DATA_LOCATION_PREFIX/*]
+SIM_DATA_LOCATION_PREFIX = str(
+    subsystem_path(
+        Path(__file__).resolve().parent / "data" / "sim",
+        subsystem_id,
+        subsystem_id_values,
+    )
+)
 DEFAULT_TCP_PAYLOAD = 0.0  # {~.~} [CHANGE IF THE DEFAULT PAYLOAD IS NON_ZERO]
 TCP_LINK_NAME: str | None = None  # {~.~} [SET TO THE URDF LINK AT THE PHYSICAL TCP]
 
@@ -68,6 +86,12 @@ DEFAULT_IMU_RECORD_FREQUENCY_HZ = ROBOT_MAX_FREQ
 class RobotInterface(ArmClient):
     """Provide a concrete robot implementation for system identification and calibration.
 
+    ``subsystem_id`` and ``subsystem_id_values`` mirror the module-level
+    declarations above. Use ``None``/``None`` for legacy unscoped operation;
+    for a multi-subsystem robot, derive hardware and model selection from the
+    same selected ID so local calibration paths and Cloud identity stay aligned.
+    Joint indices are local to the selected subsystem, not global robot indices.
+
     Args:
         robot_ip: Live robot internet protocol address.
         tcp_payload: Optional payload of the robot for NN prediction of
@@ -75,7 +99,7 @@ class RobotInterface(ArmClient):
         tcp_payload_com: Optional 3x1 center of mass location of the
             payload, defined relative to the origin of the TCP [meters].
         local_ip: Local internet protocol address for networked setups.
-        sdk_token: Authentication token for the robot software development kit.
+        ext_token: Robot maker SDK credential, from ``REFORGE_EXT_TOKEN``.
         robot_id: Identifier for the robot in the control stack.
 
     Side Effects:
@@ -92,11 +116,14 @@ class RobotInterface(ArmClient):
         Description Format file path is valid.
     """
 
+    subsystem_id: str | None = subsystem_id
+    subsystem_id_values: tuple[str, ...] | None = subsystem_id_values
+
     def __init__(
         self,
         robot_ip: str,
         local_ip: str = "",
-        sdk_token: str = "",
+        ext_token: str = "",
         api_token: str = "",
         robot_id: str = BOT_ID,
         use_reforge_imu: bool = USE_REFORGE_IMU,
@@ -113,8 +140,8 @@ class RobotInterface(ArmClient):
         Args:
             robot_ip: Live robot IP address.
             local_ip: Local machine IP address if required by the SDK.
-            sdk_token: SDK authentication token.
-            api_token: Reforge API token.
+            ext_token: Robot maker SDK credential, from ``REFORGE_EXT_TOKEN``.
+                api_token: Reforge API token.
             robot_id: Reforge robot ID (most cases) or SDK identifier used by the control stack.
             use_reforge_imu: Whether to use the built-in Reforge IMU backend
                 when `imu_recorder` is not supplied.
@@ -151,6 +178,7 @@ class RobotInterface(ArmClient):
             name="My Robot", recording_data_frequency_hz=ROBOT_MAX_FREQ
         )  # {~.~} [Edit with your robot's name and sampling frequency]
 
+        self.gripper_used = False
         self.max_sampling_frequency_hz = ROBOT_MAX_FREQ
         self.data_folder_prefix = DATA_LOCATION_PREFIX
         self.servo_bandwidth_hz = MAX_ROBOT_JOINTS_BANDWIDTH
@@ -190,7 +218,7 @@ class RobotInterface(ArmClient):
             # ------------------- EXAMPLE --------------------
             # self.robot = StandardBotsRobot(
             #     url=robot_ip,
-            #     token=sdk_token,
+            #     token=ext_token,
             #     robot_kind=StandardBotsRobot.RobotKind.Live,
             # )
             # ------------------------------------------------
@@ -511,6 +539,36 @@ class RobotInterface(ArmClient):
 
         return False
 
+    def supports_close_gripper(self) -> bool:
+        """Return whether gripper opening and closing are implemented.
+
+        Override this method once hardware motion in ``gripper_closed`` is
+        implemented.
+
+        Returns:
+            False until this integration implements gripper motion.
+        """
+        return False
+
+    def gripper_closed(self, closed: bool) -> None:
+        """Close or fully open the gripper and wait for motion to finish.
+
+        Implementations must set ``self.gripper_used = True`` at the first
+        accepted gripper actuation, or during bring-up if the gripper is found
+        holding a payload. Once used, shutdown should require an explicit
+        operator choice to release the grasp. Bring-up may move the gripper only if
+        the vendor SDK does so while enabling the arm; document that motion and its
+        empty-jaw requirement.
+
+        Args:
+            closed: True closes until the endpoint or until holding an object;
+                False fully opens the gripper.
+
+        Raises:
+            NotImplementedError: Until this integration implements gripper motion.
+        """
+        raise NotImplementedError("Gripper motion is unavailable in this integration.")
+
     def get_joint_state(self) -> tuple[list[float], list[float], list[float]]:
         """Return one joint state sample as ``(q, qd, tau)``.
 
@@ -578,6 +636,65 @@ class RobotInterface(ArmClient):
     # {~.~} END OF REQUIRED METHODS
 
     # {~.~} OPTIONAL OVERRIDES
+    def read_motor_gains(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Read proportional, integral, and derivative gains for each joint.
+
+        Return gains in ``(p_gains, i_gains, d_gains)`` order. Each array must
+        be one-dimensional with length ``self.num_joints``, in the same joint
+        order as ``get_joint_state`` and motion commands. Gain units are
+        controller-specific. For each unsupported gain family, return an
+        all-NaN array (for example, all NaNs for I on a PD-only controller).
+        This method is optional unless using the PD Tuner. PD Tuner support also
+        requires the class attributes ``kp_limits`` and ``kd_limits``, which bound
+        the tuner's gain search; an integration may also enforce them on writes.
+
+        Returns:
+            Per-joint proportional, integral, and derivative gains, in that
+            order.
+
+        Raises:
+            NotImplementedError: If this optional PD Tuner method has not been
+                implemented.
+        """
+        raise NotImplementedError(
+            "RobotInterface.read_motor_gains() must be implemented "
+            "when using the PD Tuner."
+        )
+
+    def write_motor_gains(
+        self,
+        p_gains: np.ndarray | None = None,
+        i_gains: np.ndarray | None = None,
+        d_gains: np.ndarray | None = None,
+    ) -> None:
+        """Write selected proportional, integral, and derivative gains.
+
+        Each provided array must be one-dimensional with length
+        ``self.num_joints``, in the same joint order as ``get_joint_state`` and
+        motion commands. Gain units are controller-specific. Passing ``None``
+        leaves that gain family unchanged; omitting all three arrays makes no
+        gain changes. This method is optional unless using the PD Tuner. Persist
+        every provided gain family durably across reconnections and process
+        restarts. Every future motion command through this interface and every
+        applicable controller mode must use the provided gains. Account for
+        separate position and velocity paths or modes that use different gain
+        sets; merely storing values without applying them to every applicable
+        path does not fulfill this contract.
+
+        Args:
+            p_gains: Optional proportional-gain array, ordered by robot joint.
+            i_gains: Optional integral-gain array, ordered by robot joint.
+            d_gains: Optional derivative-gain array, ordered by robot joint.
+
+        Raises:
+            NotImplementedError: If this optional PD Tuner method has not been
+                implemented.
+        """
+        raise NotImplementedError(
+            "RobotInterface.write_motor_gains() must be implemented "
+            "when using the PD Tuner."
+        )
+
     def command_joint_trajectory(
         self,
         time_data: Sequence[float],
