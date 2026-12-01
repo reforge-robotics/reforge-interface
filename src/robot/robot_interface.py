@@ -9,6 +9,7 @@ from typing import Optional, Sequence
 from .cobotta_bcap import BcapTransportFactory, CobottaBcapRobot
 from reforge_core.hw_interfaces.arm_client import ArmClient
 from reforge_core.hw_interfaces.imu_recorder import ImuRecorder
+from reforge_core.calibration.paths import subsystem_path
 
 # ------NOTES-----
 # 1. Where you see the #{~.~} symbol, you need to make a change. Use Ctrl+F to find all instances.
@@ -46,7 +47,11 @@ FULL_STRETCH_POSE_OVERRIDE = None  # {~.~} list of home pose (xyz and quaternion
 
 # General constants
 IS_DEGREES = False
-DATA_LOCATION_PREFIX = "src/robot/data"  # {~.~} [CHANGE TO LOCATION DESIRED - will be robot/DATA_LOCATION_PREFIX/*]
+subsystem_id: str | None = None
+subsystem_id_values: tuple[str, ...] | None = None
+DATA_LOCATION_PREFIX = str(
+    subsystem_path("src/robot/data", subsystem_id, subsystem_id_values)
+)  # {~.~} [CHANGE TO LOCATION DESIRED - will be robot/DATA_LOCATION_PREFIX/*]
 DEFAULT_TCP_PAYLOAD = 0.0  # {~.~} [CHANGE IF THE DEFAULT PAYLOAD IS NON_ZERO]
 
 MAX_ROBOT_JOINTS_BANDWIDTH = (
@@ -69,7 +74,8 @@ class RobotInterface(ArmClient):
         tcp_payload_com: Optional 3x1 center of mass location of the
             payload, defined relative to the origin of the TCP [meters].
         local_ip: Local internet protocol address for networked setups.
-        sdk_token: Authentication token for the robot software development kit.
+        ext_token: Robot maker SDK credential, from ``REFORGE_EXT_TOKEN``.
+        sdk_token: Deprecated alias of ``ext_token``, kept for old callers. Do not use in new code.
         robot_id: Identifier for the robot in the control stack.
 
     Side Effects:
@@ -85,11 +91,14 @@ class RobotInterface(ArmClient):
         Description Format file path is valid.
     """
 
+    subsystem_id: str | None = subsystem_id
+    subsystem_id_values: tuple[str, ...] | None = subsystem_id_values
+
     def __init__(
         self,
         robot_ip: str,
         local_ip: str = "",
-        sdk_token: str = "",
+        ext_token: str = "",
         api_token: str = "",
         robot_id: str = BOT_ID,
         use_reforge_imu: bool = USE_REFORGE_IMU,
@@ -97,6 +106,7 @@ class RobotInterface(ArmClient):
         tcp_payload: float = DEFAULT_TCP_PAYLOAD,
         tcp_payload_com: Sequence[float] | None = None,
         cobotta_transport_factory: BcapTransportFactory | None = None,
+        sdk_token: str = "",
     ) -> None:
         """Initialize the robot interface and load the URDF model.
 
@@ -105,7 +115,8 @@ class RobotInterface(ArmClient):
             tcp_payload: Payload of the tcp (default=0)
             tcp_payload_com: Optional 3x1 center of mass of the tcp payload.
             local_ip: Local machine IP address if required by the SDK.
-            sdk_token: SDK authentication token.
+            ext_token: Robot maker SDK credential, from ``REFORGE_EXT_TOKEN``.
+            sdk_token: Deprecated alias of ``ext_token``, kept for old callers. Do not use in new code.
             api_token: Reforge API token.
             robot_id: Reforge robot ID (most cases) or SDK identifier used by the control stack.
             use_reforge_imu: Whether to use the built-in Reforge IMU backend

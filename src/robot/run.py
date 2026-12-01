@@ -126,7 +126,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 ),
             )
             parsed_args = parser.parse_args(argv)
-            # SDK dispatch parses again; see docs/robot/almond-cli-session.md.
+            # SDK dispatch parses again; see docs/robot/prepare_cli_session.md.
             session_factory, default_sim_urdf = resource_stack.enter_context(
                 hook(parsed_args)
             )
@@ -150,8 +150,15 @@ def main(argv: Sequence[str] | None = None) -> None:
                 calibration_start_quat=robot_interface.FULL_STRETCH_QUAT,
                 calibration_start_xyz=robot_interface.FULL_STRETCH_XYZ,
                 full_stretch_pose_override=(robot_interface.FULL_STRETCH_POSE_OVERRIDE),
+                allow_nonvertical_base_joint_axes=(
+                    robot_interface.RobotInterface.allow_nonvertical_base_joint_axes
+                ),
+                subsystem_id=robot_interface.subsystem_id,
+                subsystem_id_values=robot_interface.subsystem_id_values,
             ),
             default_robot_id=robot_interface.BOT_ID,
+            subsystem_id=robot_interface.subsystem_id,
+            subsystem_id_values=robot_interface.subsystem_id_values,
             argv=argv,
             script_path=Path(__file__).resolve(),
             application_routes=application_routes,
