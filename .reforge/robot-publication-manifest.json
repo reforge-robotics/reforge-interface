@@ -5,10 +5,10 @@
   "managed_files": {
     ".github/workflows/validate.yml": {
       "mode": 420,
-      "sha256": "1a34c10b4eca98ff93cb7a6d5c79e7d440223c2f551a84dc854e6ad2e6efa3c8",
+      "sha256": "0bb92ef5a62eacba447384ada116a230bbcc27b7f5b88034d05a1f2a5cb2a3c9",
       "sources": [
         {
-          "sha256": "65de1b3f546d9f64a9d643a5d30e8b4ef90865d201110aacb3123b15a93d279d"
+          "sha256": "07aea3c2ea3814aab52eae6263003f62ff609474eba0032c1827320b646ced93"
         }
       ]
     },
@@ -77,10 +77,10 @@
     },
     "src/robot/Dockerfile": {
       "mode": 420,
-      "sha256": "a35fe9671fd2c286e0690a2ea9fa7e83ff5db073882e4b07140a834e0dd23d4b",
+      "sha256": "54b3681a70223a0cb47a55d17067e840106c24f8449fe37223d1fbfccde9d29f",
       "sources": [
         {
-          "sha256": "457128143b9b28378d9fca37d4b042290f5992cc07b7a66abe5710afe9b7da4e"
+          "sha256": "9644d5094b09647483cb1160b5befb57cf56fd43bda79a05cff52bb0e2fdd020"
         }
       ]
     },
@@ -476,7 +476,7 @@
       "sha256": "3dba06fee6d0f0a5dd8f3731457477488497db593d79697e1e0e4ad53a0a1ef6",
       "sources": [
         {
-          "sha256": "1be34906ad73f873f1ea155857b2fa612210a2955a54d29ab51e1e2486a956f4"
+          "sha256": "5e934a53beb772eeb77cfb23b6dd848dfdc2dd06268cf471b78ce77a652755ef"
         }
       ]
     },
@@ -584,7 +584,7 @@
     }
   },
   "mapping_revision": {
-    "sha256": "cb4967607ce138b2ed18c1eaa6c5fd2cc8b351474f0d6f2bef9a76252a2da1be"
+    "sha256": "c3ddc6dd99ce99e403a99327cf3eceeb906154f51ecdd13cda6c6d9a10cef495"
   },
   "ownership_origin": {
     "revision": "d377c58d26960214e707dc137913433ddee9e5e7",
@@ -595,11 +595,11 @@
   "repository": "reforge-robotics/reforge-interface",
   "schema_version": 1,
   "sdk_candidate": {
-    "filename": "reforge_core-2.0.22-cp311-cp311-manylinux_2_28_x86_64.whl",
-    "sha256": "8beda2097e728a7e3f11c7fd496d5534cc70494737bc6b408256e2c57973d0b2",
-    "url": "https://files.pythonhosted.org/packages/b9/11/4b4061f0dad7d20951e843d390b7409d4e335c259efe34de8a2f036e1152/reforge_core-2.0.22-cp311-cp311-manylinux_2_28_x86_64.whl"
+    "filename": "reforge_core-3.0.12-cp311-cp311-manylinux_2_28_x86_64.whl",
+    "sha256": "c15c0518ff8224766511e982fce921a62dd8559b914c3a9d9ac617275925ce75",
+    "url": "https://files.pythonhosted.org/packages/e8/0e/dda6bb5b32df28b48c2fec2e01c01576ca5c0166db3e164083731cea5584/reforge_core-3.0.12-cp311-cp311-manylinux_2_28_x86_64.whl"
   },
   "source_input_basis": "working_tree",
-  "source_revision": "fb736f540bccf49e7b00a11b44e22ede91178376",
+  "source_revision": "540a028df15a1e1dbe4cff3973077a336a973343",
   "target": "denso_bcap"
 }
