@@ -3,7 +3,7 @@ name: Validate public robot package
 on:
   pull_request:
   push:
-    branches: ["main"]
+    branches: ["almond-sdk"]
   workflow_dispatch:
 
 permissions:
@@ -18,10 +18,11 @@ jobs:
     # artifact, filename, and compatibility have been reviewed. A public PR
     # must not pass while any value is still a sentinel.
     env:
-      REFORGE_ROBOT_INTEGRATION_ID: "template"
-      REFORGE_CORE_CANDIDATE_URL: "https://files.pythonhosted.org/packages/98/1b/41746aa6ebc32c930edc689b5df3d7246a0db89e77bc038ad619fc1eb6e0/reforge_core-3.0.6-cp312-cp312-manylinux_2_28_x86_64.whl"
-      REFORGE_CORE_CANDIDATE_SHA256: "c3a71e695e72732dc05f5694b7b8fad98e770f3c7c81dfaa6fd92fe0de5e38f6"
-      REFORGE_CORE_CANDIDATE_FILENAME: "reforge_core-3.0.6-cp312-cp312-manylinux_2_28_x86_64.whl"
+      REFORGE_ROBOT_INTEGRATION_ID: "almond_arm"
+      REFORGE_ROBOT_PYTHON_MINIMUM: "3.12"
+      REFORGE_CORE_CANDIDATE_URL: "https://files.pythonhosted.org/packages/e8/0e/dda6bb5b32df28b48c2fec2e01c01576ca5c0166db3e164083731cea5584/reforge_core-3.0.12-cp311-cp311-manylinux_2_28_x86_64.whl"
+      REFORGE_CORE_CANDIDATE_SHA256: "c15c0518ff8224766511e982fce921a62dd8559b914c3a9d9ac617275925ce75"
+      REFORGE_CORE_CANDIDATE_FILENAME: "reforge_core-3.0.12-cp311-cp311-manylinux_2_28_x86_64.whl"
 
     steps:
       - name: Check out public source
@@ -64,23 +65,21 @@ jobs:
           private_markers+="|${catalog_path_marker}|${internal_source_marker}"
           private_markers+="|${internal_package_marker}|${internal_import_marker}"
           private_markers+="|${path_mutation_marker}"
-          if grep -RInE \
-            --include='*.py' --include='*.toml' --include='*.yml' \
-            --include='*.yaml' \
+          if rg -n \
+            --glob '*.py' --glob '*.toml' --glob '*.yml' --glob '*.yaml' \
             "$private_markers" \
             src/robot; then
             echo "private selector or catalog content found in public package" >&2
             exit 1
           fi
 
-          if grep -nE '(^|[[:space:]])(-e[[:space:]]|--editable|/src/|\.\./)' \
+          if rg -n '(^|[[:space:]])(-e[[:space:]]|--editable|/src/|\.\./)' \
             src/robot/requirements.txt; then
             echo "requirements.txt contains a private or editable source path" >&2
             exit 1
           fi
 
           python - <<'PY'
-          import json
           import os
           from pathlib import Path
           import tomllib
@@ -89,7 +88,9 @@ jobs:
               Path("src/robot/pyproject.toml").read_text(encoding="utf-8")
           )
           project = manifest["project"]
-          assert project["requires-python"] == ">=3.12"
+          assert project["requires-python"] == (
+              ">=" + os.environ["REFORGE_ROBOT_PYTHON_MINIMUM"]
+          )
           assert project["dynamic"] == ["dependencies"]
           assert "dependencies" not in project
           assert "optional-dependencies" not in project
@@ -115,17 +116,6 @@ jobs:
           assert len(package_data) == len(set(package_data))
 
           package_root = Path("src/robot")
-          publication_manifest = json.loads(
-              Path(".reforge/robot-publication-manifest.json").read_text(
-                  encoding="utf-8"
-              )
-          )
-          managed_prefix = "src/robot/"
-          managed_files = {
-              Path(name[len(managed_prefix) :])
-              for name in publication_manifest["managed_files"]
-              if name.startswith(managed_prefix)
-          }
           package_files = []
           for relative_name in package_data:
               relative_path = Path(relative_name)
@@ -167,11 +157,7 @@ jobs:
           selected_meshes = [
               path
               for path in package_root.rglob("*")
-              if (
-                  path.is_file()
-                  and path.relative_to(package_root) in managed_files
-                  and path.suffix.lower() in mesh_suffixes
-              )
+              if path.is_file() and path.suffix.lower() in mesh_suffixes
           ]
           if selected_meshes:
               assert any(
@@ -222,7 +208,6 @@ jobs:
             "$REFORGE_CORE_CANDIDATE_URL" --output "$candidate_path"
           printf '%s  %s\n' "$REFORGE_CORE_CANDIDATE_SHA256" "$candidate_path" \
             | sha256sum --check --status
-          echo "REFORGE_CORE_CANDIDATE_PATH=${candidate_path}" >> "$GITHUB_ENV"
 
           candidate_version="$(python - "$candidate_path" <<'PY'
           import email
@@ -250,22 +235,73 @@ jobs:
           )"
           echo "REFORGE_CORE_CANDIDATE_VERSION=${candidate_version}" >> "$GITHUB_ENV"
 
-      - name: Install candidate and public package
+      - name: Find the latest compatible PyPI SDK release
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --no-cache-dir --no-deps \
-            "$REFORGE_CORE_CANDIDATE_PATH"
-          python -m pip install --no-cache-dir -r src/robot/requirements.txt
-          python -m pip install --no-cache-dir -e src/robot
-          python -m pip check
           python - <<'PY'
+          import json
+          import os
+          from pip._vendor.packaging.version import Version
+          from urllib.request import urlopen
+
+          with urlopen("https://pypi.org/pypi/reforge-core/json", timeout=30) as response:
+              project = json.load(response)
+
+          compatible_versions = []
+          for release_version, release_files in project["releases"].items():
+              parsed_version = Version(release_version)
+              if parsed_version.is_prerelease or parsed_version.is_devrelease:
+                  continue
+              expected_filename = (
+                  f"reforge_core-{release_version}-cp311-cp311-"
+                  "manylinux_2_28_x86_64.whl"
+              )
+              compatible_files = [
+                  release_file
+                  for release_file in release_files
+                  if release_file["filename"] == expected_filename
+                  and not release_file["yanked"]
+              ]
+              if len(compatible_files) == 1:
+                  compatible_versions.append((parsed_version, release_version))
+              elif compatible_files:
+                  raise AssertionError(
+                      f"PyPI release {release_version} has duplicate compatible "
+                      "CPython 3.11 manylinux x86-64 wheels"
+                  )
+          assert compatible_versions, (
+              "PyPI has no non-yanked CPython 3.11 manylinux x86-64 wheel"
+          )
+          latest_version = max(compatible_versions)[1]
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as github_env:
+              github_env.write(f"REFORGE_CORE_LATEST_VERSION={latest_version}\n")
+          print(f"Latest compatible public SDK: {latest_version}")
+          PY
+
+      - name: Install the README package requirements into a fresh environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          readme_venv="${RUNNER_TEMP}/ufactory-readme-venv"
+          python -m venv "${readme_venv}"
+          echo "VIRTUAL_ENV=${readme_venv}" >> "$GITHUB_ENV"
+          echo "${readme_venv}/bin" >> "$GITHUB_PATH"
+          "${readme_venv}/bin/python" -m pip install --no-cache-dir \
+            --index-url https://pypi.org/simple \
+            -r src/robot/requirements.txt
+          "${readme_venv}/bin/python" -m pip install --no-cache-dir -e src/robot
+          "${readme_venv}/bin/python" -m pip check
+          "${readme_venv}/bin/python" - <<'PY'
           import os
           from importlib.metadata import version
 
-          assert version("reforge-core") == os.environ[
-              "REFORGE_CORE_CANDIDATE_VERSION"
-          ]
+          installed_version = version("reforge-core")
+          latest_version = os.environ["REFORGE_CORE_LATEST_VERSION"]
+          assert installed_version == latest_version, (
+              "README requirements did not install the latest compatible PyPI "
+              f"SDK: installed {installed_version}, expected {latest_version}"
+          )
           PY
 
       - name: Run import, resource, and offline help smoke checks
@@ -364,3 +400,12 @@ jobs:
                   )
           PY
           python -m robot.run --help
+
+      - name: Fail when the fixed candidate wheel is stale
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$REFORGE_CORE_CANDIDATE_VERSION" != "$REFORGE_CORE_LATEST_VERSION" ]]; then
+            echo "The reviewed SDK candidate is stale: ${REFORGE_CORE_CANDIDATE_VERSION}; latest compatible PyPI release is ${REFORGE_CORE_LATEST_VERSION}. Update all sdk_candidate URL, SHA256, and filename fields." >&2
+            exit 1
+          fi

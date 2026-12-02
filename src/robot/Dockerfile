@@ -20,10 +20,10 @@ RUN apt-get update && \
       zlib1g-dev && \
     rm -rf /var/lib/apt/lists/*
 
-ARG ROBOT_INTEGRATION_ID=template
-ARG SDK_CANDIDATE_URL=https://files.pythonhosted.org/packages/98/1b/41746aa6ebc32c930edc689b5df3d7246a0db89e77bc038ad619fc1eb6e0/reforge_core-3.0.6-cp312-cp312-manylinux_2_28_x86_64.whl
-ARG SDK_CANDIDATE_SHA256=c3a71e695e72732dc05f5694b7b8fad98e770f3c7c81dfaa6fd92fe0de5e38f6
-ARG SDK_CANDIDATE_FILENAME=reforge_core-3.0.6-cp312-cp312-manylinux_2_28_x86_64.whl
+ARG ROBOT_INTEGRATION_ID=almond_arm
+ARG SDK_CANDIDATE_URL=https://files.pythonhosted.org/packages/e8/0e/dda6bb5b32df28b48c2fec2e01c01576ca5c0166db3e164083731cea5584/reforge_core-3.0.12-cp311-cp311-manylinux_2_28_x86_64.whl
+ARG SDK_CANDIDATE_SHA256=c15c0518ff8224766511e982fce921a62dd8559b914c3a9d9ac617275925ce75
+ARG SDK_CANDIDATE_FILENAME=reforge_core-3.0.12-cp311-cp311-manylinux_2_28_x86_64.whl
 ENV REFORGE_ROBOT_DATA_DIR=/opt/reforge-interface/src/robot/data \
     REFORGE_ROBOT_MODELS_DIR=/opt/reforge-interface/src/robot/models
 
@@ -68,11 +68,12 @@ RUN set -eu; \
     printf '%s  %s\n' "$SDK_CANDIDATE_SHA256" "$candidate_path" | sha256sum --check --status; \
     python -c 'import email,re,sys,zipfile; wheel=zipfile.ZipFile(sys.argv[1]); paths=[name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")]; assert len(paths)==1; metadata=email.message_from_bytes(wheel.read(paths[0])); assert re.sub(r"[-_.]+","-",metadata["Name"]).lower()=="reforge-core"; candidate_version=metadata["Version"]; assert candidate_version and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.!+_-]*",candidate_version); print(candidate_version)' \
       "$candidate_path" > /opt/reforge-core-candidate-version; \
-    python -m pip install --no-cache-dir --no-deps "$candidate_path"; \
     rm -f "$candidate_path"
-RUN python -m pip install --no-cache-dir -r requirements.txt
+RUN python -m pip install --no-cache-dir \
+      --index-url https://pypi.org/simple \
+      -r requirements.txt
 
 COPY . .
 RUN python -m pip install --no-cache-dir -e . && \
     python -m pip check && \
-    python -c 'from importlib.metadata import version; from pathlib import Path; assert version("reforge-core")==Path("/opt/reforge-core-candidate-version").read_text().strip()'
+    python -c 'from importlib.metadata import version; from pathlib import Path; installed=version("reforge-core"); candidate=Path("/opt/reforge-core-candidate-version").read_text().strip(); assert installed==candidate, f"SDK candidate {candidate} is stale; PyPI requirements installed {installed}"'

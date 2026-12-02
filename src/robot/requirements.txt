@@ -1,5 +1,6 @@
+almond-axol[sim]==0.2.47
 mcap-protobuf-support<0.6,>=0.5
 numpy<3,>=2
 pydantic
-reforge-core[all,backlash-comp]
-almond-axol[sim]==0.2.8
+reforge-core[all]
+scipy

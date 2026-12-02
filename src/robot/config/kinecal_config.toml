@@ -1,4 +1,4 @@
-eef_link = "ee_link"
+eef_link = "tool0"
 # probe_link = "smr_ball_link"
 probe_link = "prod_ball_link"
 

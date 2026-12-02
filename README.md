@@ -7,7 +7,7 @@ not claim that a particular robot, controller, or hardware setup is supported.
 
 ## Target status
 
-This target is a contributor scaffold. Its placeholder hardware methods and sample model/configuration are not an operational robot integration.
+The Almond Axol adapter requires Python 3.12. Hardware and KineCal qualification are deployment-specific.
 
 ## Install
 

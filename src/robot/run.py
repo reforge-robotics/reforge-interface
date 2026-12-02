@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import sys
-from collections.abc import Sequence
-from contextlib import ExitStack
+import argparse
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, ExitStack
 from importlib.resources import as_file, files
 from importlib.resources.abc import Traversable
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
-from reforge_core.calibration import run_helpers
+from reforge_core.calibration import run_helpers, validate_robot_interface
 import robot.robot_interface as robot_interface
-from robot import split_urdf
 
 
 def _materialize_optional_resource(
@@ -43,58 +41,11 @@ def _materialize_optional_resource(
     return resource_stack.enter_context(as_file(resource))
 
 
-def _ensure_bimanual_urdfs(
-    source: Path, selected_output: Path, *, use_left: bool
-) -> None:
-    """Generate missing per-arm URDFs before opening the selected arm.
-
-    The selected output comes from ``robot_interface.URDF_PATH``. The splitter
-    prompts for each arm's first joint when an output is missing.
-    """
-    source = source.resolve()
-    selected_output = selected_output.resolve()
-    other_side = "right" if use_left else "left"
-    other_output = source.with_name(f"{source.stem}-{other_side}{source.suffix}")
-    left_output, right_output = (
-        (selected_output, other_output) if use_left else (other_output, selected_output)
-    )
-    if left_output == right_output or source in {left_output, right_output}:
-        raise ValueError("Bimanual source, left output, and right output must differ.")
-
-    left_exists = left_output.is_file()
-    right_exists = right_output.is_file()
-    if left_exists and right_exists:
-        return
-    if not source.is_file():
-        raise FileNotFoundError(f"Bimanual source URDF not found: {source}")
-
-    # The splitter writes both arms. Redirect an existing arm to a disposable
-    # path so a partial split can be completed without replacing that file.
-    with TemporaryDirectory(prefix="robot-split-") as temp_dir:
-        temporary = Path(temp_dir)
-        split_left = temporary / left_output.name if left_exists else left_output
-        split_right = temporary / right_output.name if right_exists else right_output
-        split_args = [
-            "split",
-            str(source),
-            "--left-output",
-            str(split_left),
-            "--right-output",
-            str(split_right),
-        ]
-        try:
-            status = split_urdf.main(split_args)
-        except split_urdf.SplitError as exc:
-            raise SystemExit(f"error: {exc}") from exc
-        if status != 0:
-            raise RuntimeError(f"Bimanual URDF split failed with status {status}.")
-    if not left_output.is_file() or not right_output.is_file():
-        raise RuntimeError("Bimanual URDF split did not create both arm models.")
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     """Parse robot CLI arguments and dispatch to the SDK-owned implementation.
 
+    Adapters with a CLI session hook are parsed before preparation; the hook
+    then owns selected-model and live-interface resources through dispatch.
     May connect to robot hardware, run calibration, or write model files.
 
     Args:
@@ -102,48 +53,19 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     Raises:
         SystemExit: If argument parsing fails.
+        FileNotFoundError: If the selected adapter model is unavailable.
     """
-    # The calibration routes never close the interface they open, so track
-    # every live robot and close it on the way out (normal return, error, or
-    # Ctrl-C). Closing returns the arm to rest before disabling it.
-    opened: list[robot_interface.RobotInterface] = []
-
-    def open_robot_interface(**kwargs) -> robot_interface.RobotInterface:
-        if calibrating:
-            kwargs.setdefault("urdf_path", urdf_path)
-        opened_interface = robot_interface.RobotInterface(**kwargs)
-        opened.append(opened_interface)
-        return opened_interface
-
-    cli_args = list(sys.argv[1:] if argv is None else argv)
-    bimanual = bool(
-        cli_args and cli_args[0] == "calibrate" and "--bimanual" in cli_args
-    )
-    calibrating = bool(cli_args and cli_args[0] == "calibrate")
-    if bimanual:
-        cli_args = [argument for argument in cli_args if argument != "--bimanual"]
-
-    if bimanual:
-        # Reject invalid options and exit on --help before generating files.
-        run_helpers.build_parser(default_robot_id=robot_interface.BOT_ID).parse_args(
-            cli_args
-        )
-
     packaged_resources = files("robot")
-    urdf_path = (
-        robot_interface.BASE_URDF_PATH
-        if calibrating and not bimanual
-        else robot_interface.URDF_PATH
-    )
-    if bimanual:
-        package_dir = Path(__file__).resolve().parent
-        _ensure_bimanual_urdfs(
-            package_dir / robot_interface.BASE_URDF_PATH,
-            package_dir / urdf_path,
-            use_left=robot_interface.USE_LEFT,
-        )
+    urdf_path = robot_interface.URDF_PATH
+    hook: (
+        Callable[
+            [argparse.Namespace],
+            AbstractContextManager[tuple[run_helpers.RobotInterfaceFactory, Path]],
+        ]
+        | None
+    ) = getattr(robot_interface, "prepare_cli_session", None)
     packaged_urdf = packaged_resources.joinpath(urdf_path)
-    if not packaged_urdf.is_file():
+    if hook is None and not packaged_urdf.is_file():
         raise FileNotFoundError(f"Robot URDF resource not found: {urdf_path}")
 
     data_location_prefix = robot_interface.DATA_LOCATION_PREFIX
@@ -179,8 +101,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             robot_interface, "KINECAL_PROBE_PARAMS_PATH", None
         )
 
+    application_routes = validate_robot_interface.get_application_routes()
     with ExitStack() as resource_stack:
-        default_sim_urdf = resource_stack.enter_context(as_file(packaged_urdf))
         default_kinecal_config_path = _materialize_optional_resource(
             resource_stack, packaged_resources, kinecal_config_path
         )
@@ -190,55 +112,70 @@ def main(argv: Sequence[str] | None = None) -> None:
         kinecal_probe_parameters_path = _materialize_optional_resource(
             resource_stack, packaged_resources, kinecal_probe_params_path
         )
-        try:
-            return run_helpers.main(
-                robot_interface_class=open_robot_interface,
-                simulator_configuration=run_helpers.SimulatorConfiguration(
-                    urdf_path=default_sim_urdf,
-                    name="My Robot",
-                    sample_frequency_hz=robot_max_frequency_hz,
-                    imu_record_frequency_hz=imu_record_frequency_hz,
-                    data_folder_prefix=simulator_data_location_prefix,
-                    servo_bandwidth_hz=robot_interface.MAX_ROBOT_JOINTS_BANDWIDTH,
-                    calibration_start_joints=(
-                        robot_interface.BASE_CALIBRATION_START_JOINTS
-                        if calibrating and not bimanual
-                        else robot_interface.FULL_STRETCH_JOINTS
-                    ),
-                    calibration_start_quat=(
-                        None
-                        if calibrating and not bimanual
-                        else robot_interface.FULL_STRETCH_QUAT
-                    ),
-                    calibration_start_xyz=(
-                        None
-                        if calibrating and not bimanual
-                        else robot_interface.FULL_STRETCH_XYZ
-                    ),
-                    full_stretch_pose_override=(
-                        robot_interface.FULL_STRETCH_POSE_OVERRIDE
-                    ),
-                ),
+
+        session_factory = robot_interface.RobotInterface
+        if hook is not None:
+            # Parse first so help and invalid commands cannot trigger adapter
+            # preparation, file writes, or hardware construction.
+            parser = run_helpers.build_parser(
                 default_robot_id=robot_interface.BOT_ID,
-                # The SDK parser does not accept integration-only --bimanual.
-                argv=cli_args,
-                script_path=Path(__file__).resolve(),
+                application_routes=application_routes,
                 default_kinecal_config_path=default_kinecal_config_path,
-                default_kinecal_restore_config_path=default_kinecal_restore_config_path,
-                kinecal_probe_parameters_path=kinecal_probe_parameters_path,
-                kinecal_output_root=(
-                    Path(data_location_prefix).expanduser() / "kinecal" / "datacol"
+                default_kinecal_restore_config_path=(
+                    default_kinecal_restore_config_path
                 ),
-                kinecal_taught_tcps_cache_path=(
-                    Path(data_location_prefix).expanduser()
-                    / "kinecal"
-                    / "recent_taught_tcps.json"
-                ),
-                kinecal_source_urdf_path=default_sim_urdf,
             )
-        finally:
-            for opened_interface in reversed(opened):
-                opened_interface.close()
+            parsed_args = parser.parse_args(argv)
+            # SDK dispatch parses again; see docs/robot/prepare_cli_session.md.
+            session_factory, default_sim_urdf = resource_stack.enter_context(
+                hook(parsed_args)
+            )
+        else:
+            default_sim_urdf = resource_stack.enter_context(as_file(packaged_urdf))
+
+        if not default_sim_urdf.is_file():
+            raise FileNotFoundError(
+                f"Robot URDF resource not found: {default_sim_urdf}"
+            )
+        return run_helpers.main(
+            robot_interface_class=session_factory,
+            simulator_configuration=run_helpers.SimulatorConfiguration(
+                urdf_path=default_sim_urdf,
+                name="My Robot",
+                sample_frequency_hz=robot_max_frequency_hz,
+                imu_record_frequency_hz=imu_record_frequency_hz,
+                data_folder_prefix=simulator_data_location_prefix,
+                servo_bandwidth_hz=robot_interface.MAX_ROBOT_JOINTS_BANDWIDTH,
+                calibration_start_joints=robot_interface.FULL_STRETCH_JOINTS,
+                calibration_start_quat=robot_interface.FULL_STRETCH_QUAT,
+                calibration_start_xyz=robot_interface.FULL_STRETCH_XYZ,
+                full_stretch_pose_override=(robot_interface.FULL_STRETCH_POSE_OVERRIDE),
+                allow_nonvertical_base_joint_axes=(
+                    robot_interface.RobotInterface.allow_nonvertical_base_joint_axes
+                ),
+                subsystem_id=robot_interface.subsystem_id,
+                subsystem_id_values=robot_interface.subsystem_id_values,
+            ),
+            default_robot_id=robot_interface.BOT_ID,
+            subsystem_id=robot_interface.subsystem_id,
+            subsystem_id_values=robot_interface.subsystem_id_values,
+            argv=argv,
+            script_path=Path(__file__).resolve(),
+            application_routes=application_routes,
+            default_kinecal_config_path=default_kinecal_config_path,
+            default_kinecal_restore_config_path=default_kinecal_restore_config_path,
+            kinecal_probe_parameters_path=kinecal_probe_parameters_path,
+            kinecal_output_root=(
+                Path(data_location_prefix).expanduser() / "kinecal" / "datacol"
+            ),
+            kinecal_taught_tcps_cache_path=(
+                Path(data_location_prefix).expanduser()
+                / "kinecal"
+                / "recent_taught_tcps.json"
+            ),
+            kinecal_source_urdf_path=default_sim_urdf,
+            default_robot_urdf_path=default_sim_urdf,
+        )
 
 
 if __name__ == "__main__":
