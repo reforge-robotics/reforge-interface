@@ -186,6 +186,7 @@ class YaskawaReadOnlyClient:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._connected = False
+        self._transport_open = False
         self._error: BaseException | None = None
         self._reordered_samples = 0
         self._discovery: DiscoveryReport | None = None
@@ -249,8 +250,16 @@ class YaskawaReadOnlyClient:
 
         if self._connected:
             return self.discovery
-        self._transport.open()
+        if self._transport_open:
+            raise YaskawaReadOnlyError(
+                "A previous Yaskawa connection attempt still owns an open transport; "
+                "close it before reconnecting."
+            )
+        # Ownership begins before open(): transports may allocate a channel and
+        # then fail readiness, so close() must still be available to callers.
+        self._transport_open = True
         try:
+            self._transport.open()
             discovery = discover_controller(
                 self._transport.get_firmware_version(),
                 self._transport.get_configuration(),
@@ -258,8 +267,15 @@ class YaskawaReadOnlyClient:
                 group_no=self._group_no,
             )
             mode = parse_mode_response(self._transport.get_mode())
-        except BaseException:
-            self._transport.close()
+        except BaseException as connect_error:
+            # Keep the transport reachable if cleanup fails so callers can retry,
+            # while preserving the original setup failure for diagnosis.
+            try:
+                self.close()
+            except BaseException as cleanup_error:
+                connect_error.add_note(
+                    f"Yaskawa transport cleanup also failed: {cleanup_error}"
+                )
             raise
         self._discovery = discovery
         self._mode = mode
@@ -494,28 +510,23 @@ class YaskawaReadOnlyClient:
 
         self._stop_event.set()
         thread = self._thread
-        shutdown_error: YaskawaReadOnlyError | None = None
         if thread is not None and thread.is_alive():
             try:
                 self._transport.stop_feedback()
             except BaseException as exc:  # noqa: BLE001
-                shutdown_error = YaskawaReadOnlyError(
+                raise YaskawaReadOnlyError(
                     f"Failed to interrupt the Yaskawa feedback stream: {exc}"
+                ) from exc
+            thread.join(timeout=2.0)
+            if thread.is_alive():
+                raise YaskawaReadOnlyError(
+                    "Yaskawa feedback stream did not stop within 2 seconds."
                 )
-            else:
-                thread.join(timeout=2.0)
-                if thread.is_alive():
-                    shutdown_error = YaskawaReadOnlyError(
-                        "Yaskawa feedback stream did not stop within 2 seconds."
-                    )
         self._thread = None
-        try:
-            if self._connected:
-                self._transport.close()
-        finally:
-            self._connected = False
-        if shutdown_error is not None:
-            raise shutdown_error
+        if self._transport_open:
+            self._transport.close()
+            self._transport_open = False
+        self._connected = False
 
     def __enter__(self) -> YaskawaReadOnlyClient:
         """Connect and return this client for context-managed use."""

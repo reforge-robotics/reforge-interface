@@ -85,6 +85,40 @@ geometry does not itself validate the installed controller variant, SDK joint
 ordering/sign conventions, discovered limits, payload/tool, full-stretch pose,
 workspace, or trajectory; those remain Phase 6 gates.
 
+## Local calibration app and settings
+
+Install the app extra and launch this package's selected adapter:
+
+```bash
+python -m pip install -e "src/robot[app]"
+reforge-interface app
+```
+
+The command replaces `reforge-robot` without an alias and preserves the existing
+settings path below. Backlash defaults to capture plus Cloud identification
+for Zero; it does not activate compensation. PD Tuner is visible with an
+unavailable reason because this adapter does not implement the gain reading,
+gain writing, and valid gain bounds required for the complete workflow. On an
+eligible adapter, PD validates the Cloud result before applying the accepted
+gains through that adapter's writer.
+
+Set the controller endpoint and Reforge robot identity in Setup before
+reviewing a workflow. Advanced includes supported interface, output, IMU,
+payload, and model settings. Apply changes for a later review and Save to keep
+nonsecret overrides. The default settings file is
+`${XDG_CONFIG_HOME:-~/.config}/reforge-robot/yaskawa_sdk/app.toml`; use
+`--settings PATH` for another sparse TOML file. The starter at
+`src/robot/config/app_settings.toml` is an example, not the writable default.
+Credentials remain in the host environment and do not belong in this file.
+Before the app opens, it reads `REFORGE_API_KEY` or securely prompts for it
+with hidden terminal input. Non-interactive launches must set the variable; the
+key is never saved in settings or sent to the browser.
+
+A custom URDF must use local resources and preserve the canonical actuated
+joint names and order. Relative meshes and textures resolve beside the selected
+file; package and network URIs are unsupported. Review does not replace the
+operator's controller, motion, or hardware qualification gates below.
+
 ## Authorized controller setup and calibration
 
 Do not perform these steps without an approved access window and a Yaskawa

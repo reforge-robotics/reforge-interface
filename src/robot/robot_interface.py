@@ -44,6 +44,7 @@ from .read_only import YaskawaReadOnlyClient
 
 # Phase 1 contract defaults. Live motion remains gated on controller discovery,
 # preflight, and an approved trajectory even though the supplied model is present.
+INTEGRATION_ID = "yaskawa_sdk"
 BOT_ID = "yaskawa-nex7"
 URDF_PATH = "urdf/NEX07C00/NEX07C00.urdf"
 ROBOT_MAX_FREQ = 250  # ACU monitor request ceiling [Hz], not a proven stable rate.
@@ -190,6 +191,7 @@ class RobotInterface(ArmClient):
         tcp_link_name: str | None = TCP_LINK_NAME,
         read_only_client: YaskawaReadOnlyClient | None = None,
         motion_client: YaskawaMotionClient | None = None,
+        resource_urdf_path: str | Path | None = None,
     ) -> None:
         """Initialize the robot interface and load the URDF model.
 
@@ -217,6 +219,10 @@ class RobotInterface(ArmClient):
             motion_client: Optional Phase 4 motion client. Its state client
                 must be the same validated read-only client supplied through
                 ``read_only_client`` when both are provided.
+            resource_urdf_path: Optional resolved canonical package URDF path.
+                Private app composition supplies this because resources live
+                below the integration package; public root-layout consumers
+                retain the existing ``URDF_PATH`` resolution.
 
         Side Effects:
             Loads the URDF model and connects to robot hardware.
@@ -248,10 +254,13 @@ class RobotInterface(ArmClient):
         self.full_stretch_pose_override = FULL_STRETCH_POSE_OVERRIDE
 
         # Initialize URDF location
-        self.module_dir = files("robot")
-        resource = self.module_dir.joinpath(URDF_PATH)
-        with as_file(resource) as p:
-            self._urdf_path = str(p)
+        if resource_urdf_path is None:
+            self.module_dir = files("robot")
+            resource = self.module_dir.joinpath(URDF_PATH)
+            with as_file(resource) as p:
+                self._urdf_path = str(p)
+        else:
+            self._urdf_path = str(Path(resource_urdf_path).resolve(strict=True))
         print(f"URDF Path: {self._urdf_path}")
 
         # Load robot model from URDF
@@ -358,7 +367,10 @@ class RobotInterface(ArmClient):
             self.id = robot_id
 
             # Should be equivalent to Dynamics model joints
-            num_joints_sdk = len(self._get_joint_positions())
+            # Connect checks need a fresh position sample, not a configured
+            # controller tick period for derived velocity. Keep unknown timing
+            # explicit while still validating controller/URDF joint order.
+            num_joints_sdk = len(selected_read_only_client.latest().joint_positions_rad)
             if num_joints_sdk != self.num_joints:
                 raise RuntimeError(
                     f"Number of robot joints in URDF ({self.num_joints}) is not equivalent to the number"
@@ -368,9 +380,13 @@ class RobotInterface(ArmClient):
 
         except Exception as e:
             if selected_read_only_client is not None:
-                selected_read_only_client.close()
-            # Print exception error message
-            raise RuntimeError(f"Error getting {robot_ip} operational: {str(e)}")
+                try:
+                    selected_read_only_client.close()
+                except Exception as cleanup_error:
+                    # Preserve the setup failure; the provider still owns the
+                    # injected client and can retry its close after this unwind.
+                    e.add_note(f"Read-only client cleanup also failed: {cleanup_error}")
+            raise RuntimeError(f"Error getting {robot_ip} operational: {e}") from e
 
         if not self.imu_manager_is_loaded:
             selected_imu_recorder = imu_recorder
@@ -674,22 +690,14 @@ class RobotInterface(ArmClient):
     def close(self) -> None:
         """Close read-only acquisition and the local bridge transport."""
 
-        cleanup_error: BaseException | None = None
         motion_client = getattr(self, "_motion_client", None)
         if isinstance(motion_client, YaskawaMotionClient):
-            try:
-                motion_client.close()
-            except BaseException as exc:  # noqa: BLE001
-                cleanup_error = exc
+            motion_client.close()
         client = getattr(self, "robot", None)
-        try:
-            if isinstance(client, YaskawaReadOnlyClient):
-                client.close()
-        finally:
-            self.robot = None
-            self._motion_client = None
-        if cleanup_error is not None:
-            raise cleanup_error
+        if isinstance(client, YaskawaReadOnlyClient):
+            client.close()
+        self.robot = None
+        self._motion_client = None
 
     # {~.~} END OF REQUIRED METHODS
 
