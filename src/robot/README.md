@@ -31,6 +31,59 @@ Before opening a change:
    pip install -e src/robot
    ```
 
+## Local calibration app
+
+Install the optional app dependencies and launch the selected adapter's
+browser-based local app:
+
+```bash
+pip install -e "src/robot[app]"
+reforge-interface app
+```
+
+Set the endpoint and robot identity in Setup before reviewing a workflow.
+Advanced settings include supported local-interface, output, IMU, payload, and
+model values. Apply edits for later reviews and Save to persist nonsecret
+overrides. Before the app opens, it reads `REFORGE_API_KEY` or securely prompts
+for it with hidden terminal input. Non-interactive launches must set the
+variable; the key is never saved in settings or sent to the browser. The
+default file is
+`${XDG_CONFIG_HOME:-~/.config}/reforge-robot/<integration_id>/app.toml`;
+`--settings PATH` selects another sparse TOML file. The starter at
+`src/robot/config/app_settings.toml` is an example, not the writable default.
+
+
+The installed command is `reforge-interface`; the former `reforge-robot`
+command has no compatibility alias. The existing `reforge-robot` settings
+directory is preserved, so saved settings need no migration.
+
+The Calibrate view offers Joint Tracker, Shaper, Backlash, and PD Tuner.
+Backlash defaults to capture plus Cloud identification for the Zero product,
+with capture-only available; its API model family remains `backlash`. This app
+does not offer Backlash fine tuning or activate compensation. PD Tuner captures
+all joints from axis zero, runs base Cloud identification, downloads and
+validates the gains bundle, then applies accepted gains through the connected
+adapter's implemented writer. Starting the reviewed workflow authorizes that
+application; there is no extra Apply Gains action or alternate mode. Whether
+the writer also persists gains is an integration implementation choice. PD
+requires implemented gain reading, gain writing, and valid adapter-declared
+bounds; currently only the private Almond adapter supplies all three, so current
+public targets display a reason that PD is unavailable. PD fine tuning, test
+mode, and MPC are not offered.
+
+Software stop is cooperative and is not an E-stop. Stopping local polling or
+closing the browser does not cancel a remote Cloud job. Captures are retained
+on failure or cancellation after Cloud handoff begins, and an uncertain
+submission is never automatically resubmitted. Review retained evidence and
+the remote job before starting another run. Download validation completes
+before PD applies the accepted gains. A completed writer call does not itself
+verify the robot's physical response.
+
+A selected custom URDF must be a local file whose actuated joint names and
+order match this adapter. Relative meshes and textures resolve beside the
+selected file; package and network URIs are unsupported. The optional profile
+argument is supported by the Trossen export only; other adapters reject it.
+
 6. Run `python -m py_compile src/robot/robot_interface.py` and
    `python -m robot.run --help` before testing with hardware.
 

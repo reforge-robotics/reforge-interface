@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Literal, Optional, Sequence
 
 import numpy as np
-
 from reforge_core.hw_interfaces.arm_client import ArmClient
 from reforge_core.hw_interfaces.imu_recorder import ImuRecorder
 from reforge_core.calibration.paths import subsystem_path
@@ -39,6 +38,7 @@ from reforge_core.calibration.paths import subsystem_path
 
 
 # User constants - EDITS REQUIRED
+INTEGRATION_ID = "template"
 BOT_ID = ""  # {~.~} [CHANGE TO ROBOT's ID, IF NECESSARY] - can also enter as CLI argument (see run.py --help)
 URDF_PATH = "urdf/test_robot.urdf"  # {~.~} [CHANGE TO YOUR ROBOT'S URDF FILE PATH]
 ROBOT_MAX_FREQ = 250  # {~.~} [CHANGE TO ROBOT'S MAX SAMPLING FREQUENCY] in [Hz]
@@ -134,6 +134,7 @@ class RobotInterface(ArmClient):
         tcp_payload: float = DEFAULT_TCP_PAYLOAD,
         tcp_payload_com: Sequence[float] | None = None,
         tcp_link_name: str | None = TCP_LINK_NAME,
+        urdf_path: str | Path | None = None,
     ) -> None:
         """Initialize the robot interface and load the URDF model.
 
@@ -156,6 +157,7 @@ class RobotInterface(ArmClient):
             tcp_payload: Payload mass attached at the TCP [kg].
             tcp_payload_com: Optional payload center of mass in TCP coordinates [m].
             tcp_link_name: Optional URDF link to use as the default TCP frame.
+            urdf_path: Optional filesystem path overriding the bundled robot model.
 
         Side Effects:
             Loads the URDF model and connects to robot hardware.
@@ -189,9 +191,15 @@ class RobotInterface(ArmClient):
 
         # Initialize URDF location
         self.module_dir = files("robot")
-        resource = self.module_dir.joinpath(URDF_PATH)
-        with as_file(resource) as p:
-            self._urdf_path = str(p)
+        if urdf_path is None:
+            resource = self.module_dir.joinpath(URDF_PATH)
+            with as_file(resource) as p:
+                self._urdf_path = str(p)
+        else:
+            selected_path = Path(urdf_path).expanduser().resolve(strict=True)
+            if not selected_path.is_file():
+                raise FileNotFoundError(f"Robot URDF file not found: {selected_path}")
+            self._urdf_path = str(selected_path)
         print(f"URDF Path: {self._urdf_path}")
 
         # Load robot model from URDF
