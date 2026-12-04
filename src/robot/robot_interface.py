@@ -6,7 +6,7 @@
 from collections.abc import Mapping
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import Literal, Optional, Sequence
+from typing import Any, Literal, Optional, Sequence
 
 import numpy as np
 
@@ -37,15 +37,8 @@ from reforge_core.calibration.paths import subsystem_path
 # -----------------------------------------------------------------------
 from scipy.spatial.transform import Rotation as R
 
-try:
-    from xarm import XArmAPI
-except ImportError as exc:
-    XArmAPI = None
-    _XARM_IMPORT_ERROR: ImportError | None = exc
-else:
-    _XARM_IMPORT_ERROR = None
-
 # User constants - EDITS REQUIRED
+INTEGRATION_ID = "ufactory_xarm"
 BOT_ID = ""  # Need to update when I get the API working
 URDF_PATH = "urdf/uf850.urdf"
 ROBOT_MAX_FREQ = 250  # [Hz]
@@ -131,6 +124,8 @@ class RobotInterface(ArmClient):
         tcp_payload: float = DEFAULT_TCP_PAYLOAD,
         tcp_payload_com: Sequence[float] | None = None,
         sdk_token: str = "",
+        read_only_client: Any | None = None,
+        urdf_path: str | Path | None = None,
     ) -> None:
         """Initialize the robot interface and load the URDF model.
 
@@ -151,8 +146,13 @@ class RobotInterface(ArmClient):
                 when `imu_recorder` is not supplied.
             imu_recorder: Optional vendor-specific recorder supplied directly
                 by an application or integration test.
+            read_only_client: Already connected xArm SDK client for app connect
+                checks. When supplied, initialization skips motor enable, state
+                changes, and IMU setup; the caller owns retryable disconnect.
             tcp_payload: Payload mass attached at the TCP [kg].
             tcp_payload_com: Optional payload center of mass in TCP coordinates [m].
+            urdf_path: Optional filesystem path to use instead of the bundled
+                UF850 model.
 
         Side Effects:
             Loads the URDF model and connects to robot hardware.
@@ -183,9 +183,15 @@ class RobotInterface(ArmClient):
 
         # Initialize URDF location
         self.module_dir = files(__package__)
-        resource = self.module_dir.joinpath(URDF_PATH)
-        with as_file(resource) as p:
-            self._urdf_path = str(p)
+        if urdf_path is None:
+            resource = self.module_dir.joinpath(URDF_PATH)
+            with as_file(resource) as p:
+                self._urdf_path = str(p)
+        else:
+            selected_path = Path(urdf_path).expanduser().resolve(strict=True)
+            if not selected_path.is_file():
+                raise FileNotFoundError(f"Robot URDF file not found: {selected_path}")
+            self._urdf_path = str(selected_path)
         print(f"URDF Path: {self._urdf_path}")
 
         # Load robot model from URDF
@@ -200,21 +206,28 @@ class RobotInterface(ArmClient):
             self.num_joints = self.model.num_joints
 
         self.use_reforge_imu = use_reforge_imu
+        self._read_only_mode = read_only_client is not None
 
         # Reforge API and robot ID token is needed for "joint_tracker" product
         # Add it in the CLI with `--identify`
         self.reforge_api_token = api_token
         try:
-            if XArmAPI is None:
-                raise ImportError(
-                    "UFactory integration requires xarm-python-sdk."
-                ) from _XARM_IMPORT_ERROR
             # {~.~} Instantiate live robot mode
-            self.robot = XArmAPI(robot_ip, is_radian=not IS_DEGREES)
+            if read_only_client is None:
+                try:
+                    from xarm import XArmAPI
+                except ImportError as error:
+                    raise ImportError(
+                        "UFactory integration requires xarm-python-sdk."
+                    ) from error
+                self.robot = XArmAPI(robot_ip, is_radian=not IS_DEGREES)
 
-            # Enable robot and set to "motion" state (0)
-            self.robot.motion_enable(enable=True)
-            self.robot.set_state(state=0)
+                # Keep the established hardware construction behavior for the
+                # calibration CLI. App connect checks inject a read-only client.
+                self.robot.motion_enable(enable=True)
+                self.robot.set_state(state=0)
+            else:
+                self.robot = read_only_client
 
             # Set ID for robot
             self.id = robot_id
@@ -232,7 +245,7 @@ class RobotInterface(ArmClient):
             # Print exception error message
             raise RuntimeError(f"Error getting {robot_ip} operational: {str(e)}")
 
-        if not self.imu_manager_is_loaded:
+        if read_only_client is None and not self.imu_manager_is_loaded:
             selected_imu_recorder = imu_recorder
             if selected_imu_recorder is None and not self.use_reforge_imu:
                 selected_imu_recorder = self.create_robot_imu_recorder()
@@ -305,6 +318,7 @@ class RobotInterface(ArmClient):
             An integer status code from the robot's command interface, if applicable.
             If the robot does not provide a status code, return 0 for success or raise an exception for failure.
         """
+        self._require_motion_enabled()
         if IS_DEGREES:
             target_joints = list(np.rad2deg(angle) for angle in target_joints)
 
@@ -348,6 +362,7 @@ class RobotInterface(ArmClient):
             An integer status code from the robot's command interface, if applicable.
             If the robot does not provide a status code, return 0 for success or raise an exception for failure.
         """
+        self._require_motion_enabled()
         if locked_joints is not None:
             raise RuntimeError("locked_joints is only supported in simulator mode.")
 
@@ -408,6 +423,7 @@ class RobotInterface(ArmClient):
             An integer status code from the robot's command interface, if applicable.
             If the robot does not provide a status code, return 0 for success or raise an exception for failure.
         """
+        self._require_motion_enabled()
         arm = self._require_connected_arm()
         cmd_q = list(target_joints)
         if not arm._is_radian:
@@ -426,6 +442,7 @@ class RobotInterface(ArmClient):
         Returns:
             the mode/state codes so they can be inspected when debugging.
         """
+        self._require_motion_enabled()
         arm = self._require_connected_arm()
         # Clear any latched hardware errors (e.g. collision-detection false positives
         # from high servo-mode torques) so the subsequent set_mode/set_state are not
@@ -447,6 +464,7 @@ class RobotInterface(ArmClient):
             RuntimeError: If the controller reports the known xArm teaching-mode
                 failure state after the mode switch.
         """
+        self._require_motion_enabled()
         arm = self._require_connected_arm()
 
         # Reset stale warnings before entering hand-guided teaching so the xArm
@@ -527,6 +545,7 @@ class RobotInterface(ArmClient):
         Returns:
             the mode/state codes so they can be inspected when debugging.
         """
+        self._require_motion_enabled()
         arm = self._require_connected_arm()  # noqa: F841
 
         print("Preparing arm for next move...")
@@ -596,6 +615,23 @@ class RobotInterface(ArmClient):
 
         # Return tooltip pose as a list
         return [*position, *quat]
+
+    def close(self) -> None:
+        """Disconnect the client injected for the read-only app session.
+
+        The app provider retains this method as its physical cleanup lease and
+        retries it through ``AppService`` when the vendor disconnect fails.
+        """
+        arm = self._require_connected_arm()
+        disconnect = getattr(arm, "disconnect", None)
+        if not callable(disconnect):
+            raise RuntimeError("xArm client does not expose disconnect().")
+        disconnect()
+
+    def _require_motion_enabled(self) -> None:
+        """Prevent the connect-test ArmClient from issuing control commands."""
+        if self._read_only_mode:
+            raise RuntimeError("UFactory read-only app client cannot command motion.")
 
     # {~.~} END OF REQUIRED METHODS
 

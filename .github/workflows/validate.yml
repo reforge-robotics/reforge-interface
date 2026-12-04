@@ -93,7 +93,9 @@ jobs:
           )
           assert project["dynamic"] == ["dependencies"]
           assert "dependencies" not in project
-          assert "optional-dependencies" not in project
+          assert project["optional-dependencies"] == {
+              "app": ["reforge-core[app]"]
+          }
 
           setuptools = manifest["tool"]["setuptools"]
           packages = setuptools["packages"]
@@ -130,7 +132,9 @@ jobs:
           config_files = [
               path
               for path in relative_files
-              if path.parts[0] == "config" and path.suffix == ".toml"
+              if path.parts[0] == "config"
+              and path.suffix == ".toml"
+              and path.name != "app_settings.toml"
           ]
           if os.environ["REFORGE_ROBOT_INTEGRATION_ID"] in {
               "standard_bots_sdk",
