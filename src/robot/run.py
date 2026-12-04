@@ -1,8 +1,9 @@
-"""Compatibility entrypoint for robot command-line operations."""
+"""Shared entrypoint for Reforge Interface command-line operations."""
 
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, ExitStack
 from importlib.resources import as_file, files
@@ -10,7 +11,8 @@ from importlib.resources.abc import Traversable
 from pathlib import Path
 
 from reforge_core.calibration import run_helpers, validate_robot_interface
-import robot.robot_interface as robot_interface
+
+from robot import robot_interface
 
 
 def _materialize_optional_resource(
@@ -41,12 +43,13 @@ def _materialize_optional_resource(
     return resource_stack.enter_context(as_file(resource))
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int | None:
     """Parse robot CLI arguments and dispatch to the SDK-owned implementation.
 
     Adapters with a CLI session hook are parsed before preparation; the hook
     then owns selected-model and live-interface resources through dispatch.
-    May connect to robot hardware, run calibration, or write model files.
+    The ``app`` command delegates to the local app launcher. Other commands may
+    connect to robot hardware, run calibration, or write model files.
 
     Args:
         argv: Optional command-line arguments. Uses `sys.argv` when omitted.
@@ -55,6 +58,22 @@ def main(argv: Sequence[str] | None = None) -> None:
         SystemExit: If argument parsing fails.
         FileNotFoundError: If the selected adapter model is unavailable.
     """
+    arguments = list(argv) if argv is not None else sys.argv[1:]
+    if arguments[:1] == ["app"]:
+        # A public export has one flattened canonical adapter and supplies it
+        # directly. The private checkout keeps resolving through its existing
+        # selector inside robot.app_selector.
+        from robot.local_app import main as run_local_app
+
+        integration_id = getattr(robot_interface, "INTEGRATION_ID", None)
+        if not isinstance(integration_id, str) or not integration_id:
+            return run_local_app(arguments[1:])
+        return run_local_app(
+            arguments[1:],
+            integration_id=integration_id,
+            canonical_module=robot_interface,
+        )
+
     packaged_resources = files("robot")
     urdf_path = robot_interface.URDF_PATH
     hook: (
@@ -125,7 +144,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     default_kinecal_restore_config_path
                 ),
             )
-            parsed_args = parser.parse_args(argv)
+            parsed_args = parser.parse_args(arguments)
             # SDK dispatch parses again; see docs/robot/prepare_cli_session.md.
             session_factory, default_sim_urdf = resource_stack.enter_context(
                 hook(parsed_args)
@@ -159,7 +178,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             default_robot_id=robot_interface.BOT_ID,
             subsystem_id=robot_interface.subsystem_id,
             subsystem_id_values=robot_interface.subsystem_id_values,
-            argv=argv,
+            argv=arguments,
             script_path=Path(__file__).resolve(),
             application_routes=application_routes,
             default_kinecal_config_path=default_kinecal_config_path,
@@ -179,4 +198,4 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

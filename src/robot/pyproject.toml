@@ -16,7 +16,11 @@ authors = [{ name = "Reforge Robotics", email = "info@reforgerobotics.com" }]
 dynamic = ["dependencies"]
 
 [project.scripts]
-reforge-robot = "robot.run:main"
+reforge-interface = "robot.run:main"
+
+[project.optional-dependencies]
+# Install the local browser app with `pip install .[app]`.
+app = ["reforge-core[app]"]
 
 [tool.setuptools]
 # The public export contains one ``robot`` namespace and any explicitly
@@ -39,6 +43,7 @@ robot = [
     "LICENSE",
     "PROVENANCE.md",
     "README.md",
+    "config/app_settings.toml",
     "config/kinecal_config.toml",
     "config/kinecal_config_default.toml",
     "data/README.md",

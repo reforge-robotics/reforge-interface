@@ -10,6 +10,7 @@ import time
 from collections.abc import Coroutine, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from functools import wraps
+from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import as_file, files
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -75,6 +76,7 @@ AXOL_TCP_LINK = f"{AXOL_SIDE}_gripper"
 AXOL_JOINT_NAMES = tuple(joint.value for joint in ARM_JOINTS)
 AXOL_URDF_JOINT_NAMES = tuple(urdf_arm_joint_names(is_left=left_used))
 
+INTEGRATION_ID = "almond_arm"
 BOT_ID = ""
 # Resolve the source bimanual and generated arm models from this adapter package.
 # The upstream ox-cart model is the sole user-configured model. Runtime routes
@@ -470,6 +472,7 @@ class RobotInterface(ArmClient):
 
         # define axol states - motion, teaching, P2P
         self._axol_motion_enabled = False
+        self._axol_pd_epoch = object()
         # Set before the first gripper motion, or at bring-up when the gripper is
         # found holding a payload; a used gripper may hold a payload at shutdown.
         self.gripper_used = False
@@ -1340,6 +1343,7 @@ class RobotInterface(ArmClient):
         robot = self._require_connected_arm()
         if self._axol_loop is None:
             raise RuntimeError("Axol event loop is not initialized.")
+        self._axol_pd_epoch = object()
         self._axol_teaching_stop.clear()
         self._axol_teaching_future = asyncio.run_coroutine_threadsafe(
             self._axol_teaching_loop(robot), self._axol_loop
@@ -1516,6 +1520,85 @@ class RobotInterface(ArmClient):
             )
         return validated
 
+    def _current_pd_tuner_target(self) -> tuple[object, ...] | None:
+        """Identify the verified Axol impedance target on the SDK event loop.
+
+        Returns:
+            Identity of the current PD epoch, arm, and ordered joint configs,
+            or None when the pinned PD command path cannot be established.
+        """
+        robot = self.robot
+        if (
+            not isinstance(robot, Axol)
+            or not self._axol_motion_enabled
+            or self._axol_disconnect_pending
+            or robot.fault is not None
+            or robot.limp is not None
+            or self._axol_teaching_future is not None
+            or self.num_joints != len(ARM_JOINTS)
+        ):
+            return None
+        try:
+            if version("almond-axol") != "0.2.47":
+                return None
+        except PackageNotFoundError:
+            return None
+        arm = getattr(robot, AXOL_SDK_ARM_ATTRIBUTE, None)
+        config = getattr(arm, "_arm_config", None)
+        joints = tuple(getattr(config, joint.value, None) for joint in ARM_JOINTS)
+        if any(joint is None for joint in joints):
+            return None
+        return (self._axol_pd_epoch, robot, arm, config, *joints)
+
+    @_serialize_axol_command
+    def pd_tuner_apply_target(self) -> object | None:
+        """Capture the connected Axol PD target before acquisition.
+
+        Returns:
+            The run-bound control identity, or None if it cannot be verified.
+        """
+        if self._axol_loop is None:
+            return None
+
+        async def current_target() -> object | None:
+            """Read the target on its owning SDK loop."""
+            return self._current_pd_tuner_target()
+
+        return self._run_axol(current_target())
+
+    @_serialize_axol_command
+    def apply_tuned_pd_gains(
+        self,
+        *,
+        expected_target: object,
+        p_gains: np.ndarray,
+        d_gains: np.ndarray,
+        cancellation_check: Callable[[], None] | None = None,
+    ) -> bool:
+        """Apply P/D gains only if the captured Axol controller still owns the run.
+
+        Args:
+            expected_target: Identity returned by the PD pre-capture check.
+            p_gains: Tuned proportional gains in canonical arm order.
+            d_gains: Tuned derivative gains in canonical arm order.
+            cancellation_check: Optional stop checkpoint before any gain mutation.
+
+        Returns:
+            Whether the gains were persisted and installed in the live PD config.
+        """
+        if (
+            not isinstance(expected_target, tuple)
+            or self._axol_loop is None
+            or self.robot is None
+        ):
+            return False
+        return self._write_motor_gains(
+            p_gains,
+            d_gains,
+            expected_pd_target=expected_target,
+            cancellation_check=cancellation_check,
+        )
+
     @_serialize_axol_command
     def write_motor_gains(
         self,
@@ -1548,7 +1631,27 @@ class RobotInterface(ArmClient):
             raise ValueError("Axol does not support integral gain control.")
         if p_gains is None and d_gains is None:
             return
+        self._write_motor_gains(p_gains, d_gains)
 
+    def _write_motor_gains(
+        self,
+        p_gains: np.ndarray | None,
+        d_gains: np.ndarray | None,
+        *,
+        expected_pd_target: tuple[object, ...] | None = None,
+        cancellation_check: Callable[[], None] | None = None,
+    ) -> bool:
+        """Persist and apply validated gains while the caller owns the command lock.
+
+        Args:
+            p_gains: Proportional gains or None to preserve the current values.
+            d_gains: Derivative gains or None to preserve the current values.
+            expected_pd_target: Optional target that must still match before applying.
+            cancellation_check: Optional checkpoint before persistence and live update.
+
+        Returns:
+            Whether the update was performed.
+        """
         validated_p_gains = (
             None
             if p_gains is None
@@ -1569,8 +1672,19 @@ class RobotInterface(ArmClient):
         if self._axol_loop is None:
             raise RuntimeError("Axol event loop is not initialized.")
 
-        async def persist_and_apply() -> None:
-            """Persist selected gains before applying them on Axol's loop."""
+        async def persist_and_apply() -> bool:
+            """Verify any reviewed target and apply on the same Axol loop turn."""
+            if expected_pd_target is not None:
+                current_target = self._current_pd_tuner_target()
+                if (
+                    current_target is None
+                    or len(current_target) != len(expected_pd_target)
+                    or any(
+                        current is not expected
+                        for current, expected in zip(current_target, expected_pd_target)
+                    )
+                ):
+                    return False
             robot = self.robot
             if robot is None:
                 raise RuntimeError("Axol robot is not initialized.")
@@ -1618,6 +1732,8 @@ class RobotInterface(ArmClient):
                     joint_config.kd_host
                 )
             values[f"axol.{AXOL_SIDE}_stiffness"] = 1.0
+            if cancellation_check is not None:
+                cancellation_check()
             load_store(strict=True).update(values=values)
 
             for joint_index, joint in enumerate(ARM_JOINTS):
@@ -1627,7 +1743,9 @@ class RobotInterface(ArmClient):
                 if validated_d_gains is not None:
                     joint_config.kd = float(validated_d_gains[joint_index])
 
-        self._run_axol(persist_and_apply())
+            return True
+
+        return self._run_axol(persist_and_apply())
 
     @_serialize_axol_command
     def command_joint_trajectory(
