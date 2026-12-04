@@ -16,7 +16,11 @@ authors = [{ name = "Reforge Robotics", email = "info@reforgerobotics.com" }]
 dynamic = ["dependencies"]
 
 [project.scripts]
-reforge-robot = "robot.run:main"
+reforge-interface = "robot.run:main"
+
+[project.optional-dependencies]
+# Install the local browser app with `pip install .[app]`.
+app = ["reforge-core[app]"]
 
 [tool.setuptools]
 # The public export contains one ``robot`` namespace and any explicitly
@@ -37,6 +41,7 @@ dependencies = { file = ["requirements.txt"] }
 # deliberately not allowed: unmanaged files must never enter a public wheel.
 robot = [
     "README.md",
+    "config/app_settings.toml",
     "data/README.md",
     "example_usage/joint_tracker/cpp/CMakeLists.txt",
     "example_usage/joint_tracker/cpp/README.md",

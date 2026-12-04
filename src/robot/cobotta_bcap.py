@@ -144,6 +144,7 @@ class CobottaBcapRobot:
         robot_name: str = "Arm",
         joint_count: int = COBOTTA_JOINT_COUNT,
         transport_factory: BcapTransportFactory = BCAPClient,
+        read_only: bool = False,
     ) -> None:
         """Configure a disconnected b-CAP session.
 
@@ -154,6 +155,8 @@ class CobottaBcapRobot:
             robot_name: Controller robot object name.
             joint_count: Number of Reforge arm joints.
             transport_factory: Low-level client factory for injection in tests.
+            read_only: Connect and read telemetry without taking arm control or
+                enabling motors. Motion and mode changes remain unavailable.
 
         Raises:
             ValueError: If session configuration is invalid.
@@ -164,8 +167,10 @@ class CobottaBcapRobot:
             raise ValueError("port, timeout_ms, and joint_count must be positive")
         self._host, self._port, self._timeout_ms = host, port, timeout_ms
         self._robot_name, self._joint_count = robot_name, joint_count
+        self._read_only = read_only
         self._transport_factory = transport_factory
         self._transport: BcapTransport | None = None
+        self._service_started = False
         self._controller_handle: int | None = None
         self._robot_handle: int | None = None
         self._has_arm_control = False
@@ -216,16 +221,18 @@ class CobottaBcapRobot:
                 self._host, self._port, self._timeout_ms
             )
             self._transport.service_start("")
+            self._service_started = True
             self._controller_handle = self._transport.controller_connect(
                 "", RC9_PROVIDER, "localhost", ""
             )
             self._robot_handle = self._transport.controller_getrobot(
                 self._controller_handle, self._robot_name, ""
             )
-            self._execute("TakeArm", [0, 0])
-            self._has_arm_control = True
-            self._execute("Motor", [1, 0])
-            self._motors_enabled = True
+            if not self._read_only:
+                self._execute("TakeArm", [0, 0])
+                self._has_arm_control = True
+                self._execute("Motor", [1, 0])
+                self._motors_enabled = True
         except BaseException:
             self._cleanup(raise_errors=False)
             raise
@@ -293,7 +300,7 @@ class CobottaBcapRobot:
         Raises:
             RuntimeError: If the response has an unexpected shape.
         """
-        self._require_normal_control()
+        self._require_readable_normal_mode()
         response = self._execute("CurJntEx")
         if isinstance(response, (str, bytes)) or not isinstance(response, Sequence):
             raise RuntimeError("CurJntEx returned a non-array payload")
@@ -324,7 +331,7 @@ class CobottaBcapRobot:
             if self._latest_slave_pose is None:
                 raise RuntimeError("Slave Mode has no received TCP pose yet")
             return list(self._latest_slave_pose)
-        self._require_normal_control()
+        self._require_readable_normal_mode()
         response = self._execute("CurPos")
         if isinstance(response, (str, bytes)) or not isinstance(response, Sequence):
             raise RuntimeError("CurPos returned a non-array payload")
@@ -372,6 +379,8 @@ class CobottaBcapRobot:
         Raises:
             RuntimeError: If the session is disconnected.
         """
+        if self._read_only:
+            raise RuntimeError("read-only b-CAP session cannot change control mode")
         self._require_robot_handle()
         if self._control_mode is CobottaControlMode.SLAVE:
             self._execute("slvChangeMode", 0x000)
@@ -440,49 +449,99 @@ class CobottaBcapRobot:
         """
         errors: list[BaseException] = []
 
-        def run(operation: Callable[[], object]) -> None:
-            """Run a cleanup operation without preventing later cleanup.
-
-            Args:
-                operation: Cleanup operation.
-            """
-            try:
-                operation()
-            except BaseException as exc:  # noqa: BLE001
-                errors.append(exc)
-
         if (
             self._robot_handle is not None
             and self._control_mode is CobottaControlMode.SLAVE
         ):
-            run(lambda: self._execute("slvChangeMode", 0x000))
-        self._control_mode = CobottaControlMode.NORMAL
-        self._latest_slave_sample = None
-        self._latest_slave_pose = None
+            try:
+                self._execute("slvChangeMode", 0x000)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+            else:
+                self._control_mode = CobottaControlMode.NORMAL
+                self._latest_slave_sample = None
+                self._latest_slave_pose = None
         if self._robot_handle is not None and self._gravity_compensation_enabled:
-            run(lambda: self._execute("GrvCtrl", False))
-        self._gravity_compensation_enabled = False
+            try:
+                self._execute("GrvCtrl", False)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+            else:
+                self._gravity_compensation_enabled = False
         if self._robot_handle is not None and self._motors_enabled:
-            run(lambda: self._execute("Motor", [0, 0]))
-        self._motors_enabled = False
-        if self._robot_handle is not None and self._has_arm_control:
-            run(lambda: self._execute("GiveArm"))
-        self._has_arm_control = False
+            try:
+                self._execute("Motor", [0, 0])
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+            else:
+                self._motors_enabled = False
+        if (
+            self._robot_handle is not None
+            and self._has_arm_control
+            and self._control_mode is CobottaControlMode.NORMAL
+            and not self._gravity_compensation_enabled
+            and not self._motors_enabled
+        ):
+            try:
+                self._execute("GiveArm")
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+            else:
+                self._has_arm_control = False
 
-        transport, robot_handle = self._transport, self._robot_handle
-        self._robot_handle = None
-        if transport is not None and robot_handle is not None:
-            run(lambda: transport.robot_release(robot_handle))
-        controller_handle = self._controller_handle
-        self._controller_handle = None
-        if transport is not None and controller_handle is not None:
-            run(lambda: transport.controller_disconnect(controller_handle))
-        if transport is not None:
-            run(transport.service_stop)
-            close = getattr(transport, "close", None)
-            if callable(close):
-                run(close)
-        self._transport = None
+        transport = self._transport
+        # Retain command authority and dependent resources until every physical
+        # teardown phase succeeds; otherwise a retry could falsely report close.
+        if (
+            transport is not None
+            and self._robot_handle is not None
+            and self._control_mode is CobottaControlMode.NORMAL
+            and not self._gravity_compensation_enabled
+            and not self._motors_enabled
+            and not self._has_arm_control
+        ):
+            robot_handle = self._robot_handle
+            try:
+                transport.robot_release(robot_handle)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+            else:
+                self._robot_handle = None
+        if (
+            transport is not None
+            and self._robot_handle is None
+            and self._controller_handle is not None
+        ):
+            controller_handle = self._controller_handle
+            try:
+                transport.controller_disconnect(controller_handle)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+            else:
+                self._controller_handle = None
+        if (
+            transport is not None
+            and self._robot_handle is None
+            and self._controller_handle is None
+        ):
+            if self._service_started:
+                try:
+                    transport.service_stop()
+                except BaseException as exc:  # noqa: BLE001
+                    errors.append(exc)
+                else:
+                    self._service_started = False
+            if not self._service_started:
+                close = getattr(transport, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except BaseException as exc:  # noqa: BLE001
+                        errors.append(exc)
+                    else:
+                        self._transport = None
+                else:
+                    self._transport = None
         if errors and raise_errors:
             raise RuntimeError("b-CAP cleanup failed") from errors[0]
 
@@ -511,6 +570,12 @@ class CobottaBcapRobot:
             raise RuntimeError("normal robot control is unavailable in Slave Mode")
         if not self._has_arm_control or not self._motors_enabled:
             raise RuntimeError("normal robot control is not active")
+
+    def _require_readable_normal_mode(self) -> None:
+        """Require a connected normal-mode session for state reads."""
+        self._require_robot_handle()
+        if self._control_mode is not CobottaControlMode.NORMAL:
+            raise RuntimeError("normal robot telemetry is unavailable in Slave Mode")
 
     def _require_slave_mode(self) -> None:
         """Ensure joint-type b-CAP Slave Mode is active.

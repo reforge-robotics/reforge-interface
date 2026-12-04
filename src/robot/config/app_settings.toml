@@ -1,0 +1,19 @@
+# Sparse, nonsecret overrides for `reforge-interface app`.
+# The selected adapter provides every value that is not listed here.
+# Pass this file with `reforge-interface app --settings PATH` or copy it to a local
+# writable path before adding only the settings you want to override.
+# Example keys (remove the leading `#` only for values you want to override):
+# robot_ip = ""
+# robot_id = ""
+# local_ip = ""
+# output_root = ""
+# urdf_path = ""
+# use_reforge_imu = true
+# imu_record_mode = "streaming"
+# imu_comm_mode = "virtual"
+# imu_record_frequency_hz = 200.0
+# tcp_payload = 0.0
+# tcp_payload_com_x = 0.0
+# tcp_payload_com_y = 0.0
+# tcp_payload_com_z = 0.0
+# Trossen only: profile_path = ""

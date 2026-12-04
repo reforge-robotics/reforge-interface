@@ -10,6 +10,60 @@ python -m pip install -r requirements.txt
 python -m pip install -e .
 ```
 
+To use the local browser app, install its optional dependencies and start the
+selected adapter's app command:
+
+```bash
+python -m pip install -e ".[app]"
+reforge-interface app
+```
+
+The first run can open with incomplete endpoint or robot identity settings.
+Enter them in Setup before reviewing a workflow. Local overrides are stored in
+the per-integration user config file; `--settings PATH` selects another sparse
+TOML file. The starter at `config/app_settings.toml` is an example to copy, not
+the writable default. The default path is
+`${XDG_CONFIG_HOME:-~/.config}/reforge-robot/<integration_id>/app.toml`.
+Use Advanced for supported local-interface, output, IMU, payload, and model
+settings. Apply changes for later reviews and Save to persist nonsecret values.
+Credentials do not belong in the settings file. Before the app opens, it reads
+`REFORGE_API_KEY` or securely prompts for it with hidden terminal input. A
+non-interactive launch must set the variable; the key stays in host process
+memory and is never saved or sent to the browser. For model selection, the host
+retains the chosen URDF path and resolves relative meshes and textures beside
+that file. The app validates joint names/order and model loadability before
+review; package and network resource URIs are unsupported.
+
+
+The installed command is `reforge-interface`; the former `reforge-robot`
+command has no compatibility alias. The existing `reforge-robot` settings
+directory is preserved, so saved settings need no migration.
+
+The Calibrate view offers Joint Tracker, Shaper, Backlash, and PD Tuner.
+Backlash defaults to capture plus Cloud identification for the Zero product,
+with capture-only available; its API model family remains `backlash`. This app
+does not offer Backlash fine tuning or activate compensation. PD Tuner captures
+all joints from axis zero, runs base Cloud identification, downloads and
+validates the gains bundle, and saves `pd_tuner_gains.json` in that run's output
+directory. The host terminal prints its full path and Runs lists the JSON
+artifact. The browser confirmation shows whether the eligible adapter saves
+only or can also apply gains through a verified PD controller. The CLI uses
+the same guard. Almond can apply after saving. Trossen saves only, with
+user-selected PD search bounds P 1–200 and D 0–5. P/PI tuning is a separate
+workflow. PD fine tuning, test mode, and MPC are unavailable.
+
+Software stop is cooperative and is not an E-stop. Stopping local polling or
+closing the browser does not cancel a remote Cloud job. Captures are retained
+on failure or cancellation after Cloud handoff begins, and an uncertain
+submission is never automatically resubmitted. Review retained evidence and
+the remote job before starting another run. Download validation completes
+before the per-run JSON is reported as saved. Keep that JSON with its complete
+validated bundle for provenance; this workflow does not activate it on hardware.
+
+Trossen accepts `--profile PATH` for its existing profile-based configuration.
+The profile is pinned for the process lifetime, so restart the app to switch
+profiles. Other adapters reject this option.
+
 Run commands from the repository root. The adapter writes calibration and
 identification data below `src/robot/data/` and generated model artifacts below
 `src/robot/models/`. Copy configuration files to another writable location

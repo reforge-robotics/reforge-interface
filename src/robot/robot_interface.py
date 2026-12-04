@@ -5,6 +5,7 @@
 
 import numpy as np
 from importlib.resources import files, as_file
+from pathlib import Path
 from typing import Optional, Sequence
 from .cobotta_bcap import BcapTransportFactory, CobottaBcapRobot
 from reforge_core.hw_interfaces.arm_client import ArmClient
@@ -35,6 +36,7 @@ from reforge_core.calibration.paths import subsystem_path
 
 
 # User constants - EDITS REQUIRED
+INTEGRATION_ID = "denso_bcap"
 BOT_ID = "denso-cobotta-pro-900"
 URDF_PATH = "urdf/cobotta_pro_900.urdf"
 ROBOT_MAX_FREQ = 125  # CurJntEx is refreshed every 8 ms [Hz]
@@ -107,6 +109,9 @@ class RobotInterface(ArmClient):
         tcp_payload_com: Sequence[float] | None = None,
         cobotta_transport_factory: BcapTransportFactory | None = None,
         sdk_token: str = "",
+        read_only: bool = False,
+        cobotta_robot: CobottaBcapRobot | None = None,
+        urdf_path: str | Path | None = None,
     ) -> None:
         """Initialize the robot interface and load the URDF model.
 
@@ -127,6 +132,12 @@ class RobotInterface(ArmClient):
             tcp_payload_com: (N x 3) center of mass of end-effector payload [m].
             cobotta_transport_factory: Optional b-CAP transport factory for
                 integration tests. Production uses the pinned TCP client.
+            read_only: Connect for read-only telemetry without taking arm
+                control or enabling motors.
+            cobotta_robot: Optional already-connected client supplied by the
+                local app provider so it can retain cleanup ownership.
+            urdf_path: Optional filesystem path to use instead of the bundled
+                Cobotta model.
 
         Side Effects:
             Loads the URDF model and may connect to robot hardware.
@@ -153,9 +164,15 @@ class RobotInterface(ArmClient):
 
         # Initialize URDF location
         self.module_dir = files(__package__)
-        resource = self.module_dir.joinpath(URDF_PATH)
-        with as_file(resource) as p:
-            self._urdf_path = str(p)
+        if urdf_path is None:
+            resource = self.module_dir.joinpath(URDF_PATH)
+            with as_file(resource) as p:
+                self._urdf_path = str(p)
+        else:
+            selected_path = Path(urdf_path).expanduser().resolve(strict=True)
+            if not selected_path.is_file():
+                raise FileNotFoundError(f"Robot URDF file not found: {selected_path}")
+            self._urdf_path = str(selected_path)
         print(f"URDF Path: {self._urdf_path}")
 
         # Is robot in simulation mode?
@@ -179,18 +196,23 @@ class RobotInterface(ArmClient):
         self.reforge_api_token = api_token
         try:
             if robot_ip != "sim":
-                if cobotta_transport_factory is None:
+                if cobotta_robot is not None:
+                    self.robot = cobotta_robot
+                elif cobotta_transport_factory is None:
                     self.robot = CobottaBcapRobot(
                         robot_ip,
                         joint_count=self.num_joints,
+                        read_only=read_only,
                     )
                 else:
                     self.robot = CobottaBcapRobot(
                         robot_ip,
                         joint_count=self.num_joints,
+                        read_only=read_only,
                         transport_factory=cobotta_transport_factory,
                     )
-                self.robot.connect()
+                if cobotta_robot is None:
+                    self.robot.connect()
 
                 # Set ID for robot
                 self.id = robot_id
