@@ -5,19 +5,19 @@
   "managed_files": {
     ".github/workflows/validate.yml": {
       "mode": 420,
-      "sha256": "0106c3606f3d35ee0da6294e64c22db318b5d691d52de94670b2ccfd64ee8d45",
+      "sha256": "23cbebf436ee549d124faadb00fde71684f799d3deb93ca7d6f17e8a60a1d871",
       "sources": [
         {
-          "sha256": "07aea3c2ea3814aab52eae6263003f62ff609474eba0032c1827320b646ced93"
+          "sha256": "c4022c2a4832555627e4801b0fde6d7f2e8d1643d7d5c632b7e45650b5a1cc94"
         }
       ]
     },
     "README.md": {
       "mode": 420,
-      "sha256": "84cefd8fd449d91b9b7fd1a98b7853dd743c9dece2e80627324b4166db209f34",
+      "sha256": "be7266cf772648f42cf7ab98f0e1e2145ec6c6f7a22c337b36cbd215e2a37fde",
       "sources": [
         {
-          "sha256": "8f13aa4b6962a15d9fa67d2a842a51e308c04efc7a018bb7f3016d1c856fe984"
+          "sha256": "2f70434f2f552ce825ad37184b12648945c84a31f8efe331493b74ceab68c7ff"
         }
       ]
     },
@@ -95,10 +95,10 @@
     },
     "src/robot/README.md": {
       "mode": 420,
-      "sha256": "7c84c81dddcf0736dcc2e362f243052e7e07d9160b0d5525a3ae347b1d0442f6",
+      "sha256": "0821055da09c5cc9052b10b14a1b4808b8e3512fc5866c66ff71c5ec73a5fe5b",
       "sources": [
         {
-          "sha256": "11cc0a8ebe1d64062525b0d0d15839f62b7fdf32a3bfa432fe45dad4a0dbac71"
+          "sha256": "b80954c783793168e250148e5f04b6ba9541d88a8948e4cec523dd018a279405"
         }
       ]
     },
@@ -108,6 +108,33 @@
       "sources": [
         {
           "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ]
+    },
+    "src/robot/app_composition.py": {
+      "mode": 420,
+      "sha256": "2799c19a6047bdb088fc4c8133c6ad23a12e787875afb834d82aeefea93c576e",
+      "sources": [
+        {
+          "sha256": "2799c19a6047bdb088fc4c8133c6ad23a12e787875afb834d82aeefea93c576e"
+        }
+      ]
+    },
+    "src/robot/app_settings.py": {
+      "mode": 420,
+      "sha256": "d46064f437d2a272faaf6ed7e9c3ef5fd020da8cb074529008c9142067438bdd",
+      "sources": [
+        {
+          "sha256": "d46064f437d2a272faaf6ed7e9c3ef5fd020da8cb074529008c9142067438bdd"
+        }
+      ]
+    },
+    "src/robot/config/app_settings.toml": {
+      "mode": 420,
+      "sha256": "47db2f67f020491fb49747e57e62bb1a474dec564e93cc9c7ef2f57906a72b7f",
+      "sources": [
+        {
+          "sha256": "47db2f67f020491fb49747e57e62bb1a474dec564e93cc9c7ef2f57906a72b7f"
         }
       ]
     },
@@ -336,12 +363,21 @@
         }
       ]
     },
-    "src/robot/pyproject.toml": {
+    "src/robot/local_app.py": {
       "mode": 420,
-      "sha256": "d842efdcb23ffdedf81ef5245cd80e2f325bf22d66cbb87d95ce734682b488ea",
+      "sha256": "bc38a424713307d2c82bc013e14bbe7c05ec6adb4d04f6dbe96ccda17e33d894",
       "sources": [
         {
-          "sha256": "5e934a53beb772eeb77cfb23b6dd848dfdc2dd06268cf471b78ce77a652755ef"
+          "sha256": "bc38a424713307d2c82bc013e14bbe7c05ec6adb4d04f6dbe96ccda17e33d894"
+        }
+      ]
+    },
+    "src/robot/pyproject.toml": {
+      "mode": 420,
+      "sha256": "001f53bf42fc8a3e3c7c4bca6fd52834a8478a5299222c4ba3d2b53532a1e3e3",
+      "sources": [
+        {
+          "sha256": "d693e620e72368a0d8c6e7a60578abd815a9620ef6ffc025682a9a263fb040ad"
         }
       ]
     },
@@ -359,10 +395,10 @@
     },
     "src/robot/robot_interface.py": {
       "mode": 420,
-      "sha256": "a4cda056b24c2d9b81f92944c8257abccf820f04a89bb01834669118ab5ba7fc",
+      "sha256": "94fa74df08be0297ba6c57ddd4feecfbc0db651f3c5ffc1f22cd7b8463daa8f4",
       "sources": [
         {
-          "sha256": "a4cda056b24c2d9b81f92944c8257abccf820f04a89bb01834669118ab5ba7fc"
+          "sha256": "94fa74df08be0297ba6c57ddd4feecfbc0db651f3c5ffc1f22cd7b8463daa8f4"
         }
       ]
     },
@@ -395,10 +431,10 @@
     },
     "src/robot/run.py": {
       "mode": 420,
-      "sha256": "0cf17c17dbf146553c7618073654c48499403753f508e5ba240c7b93e52451f2",
+      "sha256": "8a7d438cc1adb20b0a174bc3f7486b77b7dd3ac762ea51511f3caad950be8111",
       "sources": [
         {
-          "sha256": "0cf17c17dbf146553c7618073654c48499403753f508e5ba240c7b93e52451f2"
+          "sha256": "8a7d438cc1adb20b0a174bc3f7486b77b7dd3ac762ea51511f3caad950be8111"
         }
       ]
     },
@@ -548,7 +584,7 @@
     }
   },
   "mapping_revision": {
-    "sha256": "c3ddc6dd99ce99e403a99327cf3eceeb906154f51ecdd13cda6c6d9a10cef495"
+    "sha256": "c2b8e6b9cf8d5f3ee84b052b998dd2e0d758bd7518770a73dd2b30b82c684624"
   },
   "ownership_origin": {
     "revision": "5c0185169ea1a496be91e8adf38f69da08577f53",
@@ -564,6 +600,6 @@
     "url": "https://files.pythonhosted.org/packages/e8/0e/dda6bb5b32df28b48c2fec2e01c01576ca5c0166db3e164083731cea5584/reforge_core-3.0.12-cp311-cp311-manylinux_2_28_x86_64.whl"
   },
   "source_input_basis": "working_tree",
-  "source_revision": "540a028df15a1e1dbe4cff3973077a336a973343",
+  "source_revision": "6cb62b0484db9b712d0bd31eb27a1b7273245bf5",
   "target": "standard_bots_sdk"
 }

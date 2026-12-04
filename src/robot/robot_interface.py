@@ -6,6 +6,7 @@
 import threading
 import time
 from importlib.resources import files, as_file
+from pathlib import Path
 from typing import Any, Optional, Sequence, TypeVar, cast
 
 import numpy as np
@@ -40,6 +41,7 @@ from reforge_core.calibration.paths import subsystem_path
 
 # User constants - EDITS REQUIRED
 # The customer supplies its robot identifier at invocation time.
+INTEGRATION_ID = "standard_bots_sdk"
 BOT_ID = ""
 URDF_PATH = "urdf/RO1/modelone.urdf"
 ROBOT_MAX_FREQ = 200  # [Hz]
@@ -210,6 +212,7 @@ class RobotInterface(ArmClient):
         tcp_payload: float = DEFAULT_TCP_PAYLOAD,
         tcp_payload_com: Sequence[float] | None = None,
         sdk_token: str = "",
+        urdf_path: str | Path | None = None,
     ) -> None:
         """Initialize the robot interface and load the URDF model.
 
@@ -228,6 +231,8 @@ class RobotInterface(ArmClient):
                 by an application or integration test.
             tcp_payload: payload of end-effector [kg].
             tcp_payload_com: (N x 3) center of mass of end-effector payload [m].
+            urdf_path: Optional filesystem path to use instead of the bundled
+                Standard Bots model.
 
         Side Effects:
             Loads the URDF model and may connect to robot hardware.
@@ -258,9 +263,15 @@ class RobotInterface(ArmClient):
 
         # Initialize URDF location
         self.module_dir = files("robot")
-        resource = self.module_dir.joinpath(URDF_PATH)
-        with as_file(resource) as p:
-            self._urdf_path = str(p)
+        if urdf_path is None:
+            resource = self.module_dir.joinpath(URDF_PATH)
+            with as_file(resource) as p:
+                self._urdf_path = str(p)
+        else:
+            selected_path = Path(urdf_path).expanduser().resolve(strict=True)
+            if not selected_path.is_file():
+                raise FileNotFoundError(f"Robot URDF file not found: {selected_path}")
+            self._urdf_path = str(selected_path)
         print(f"URDF Path: {self._urdf_path}")
 
         # Is robot in simulation mode?
