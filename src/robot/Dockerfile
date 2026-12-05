@@ -21,9 +21,9 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 ARG ROBOT_INTEGRATION_ID=almond_arm
-ARG SDK_CANDIDATE_URL=https://files.pythonhosted.org/packages/e8/0e/dda6bb5b32df28b48c2fec2e01c01576ca5c0166db3e164083731cea5584/reforge_core-3.0.12-cp311-cp311-manylinux_2_28_x86_64.whl
-ARG SDK_CANDIDATE_SHA256=c15c0518ff8224766511e982fce921a62dd8559b914c3a9d9ac617275925ce75
-ARG SDK_CANDIDATE_FILENAME=reforge_core-3.0.12-cp311-cp311-manylinux_2_28_x86_64.whl
+ARG SDK_CANDIDATE_URL=https://files.pythonhosted.org/packages/ef/d7/33cba2238cd2736317306e8e3a0bda45b85eff3cb11fc6ac18f7e69f7927/reforge_core-3.1.0-cp311-cp311-manylinux_2_28_x86_64.whl
+ARG SDK_CANDIDATE_SHA256=7c4337240211a6ff446be9a8d48a2117ebc5f1003d032cf7342c639baf94dfb1
+ARG SDK_CANDIDATE_FILENAME=reforge_core-3.1.0-cp311-cp311-manylinux_2_28_x86_64.whl
 ENV REFORGE_ROBOT_DATA_DIR=/opt/reforge-interface/src/robot/data \
     REFORGE_ROBOT_MODELS_DIR=/opt/reforge-interface/src/robot/models
 
