@@ -5,7 +5,7 @@
   "managed_files": {
     ".github/workflows/validate.yml": {
       "mode": 420,
-      "sha256": "50c3c42346c0759031c3938888bdf878abc6bb0f7af2838db8c8e94b1b898f2a",
+      "sha256": "4012732a835317af5751cb622b2c0a724bab06995165c6c38e6e5febea063e0a",
       "sources": [
         {
           "sha256": "c4022c2a4832555627e4801b0fde6d7f2e8d1643d7d5c632b7e45650b5a1cc94"
@@ -77,7 +77,7 @@
     },
     "src/robot/Dockerfile": {
       "mode": 420,
-      "sha256": "adfb34defc273d9e4099da9e2f8bea87d5337a116befae675eb4212959b396d3",
+      "sha256": "5636d0b2e9e9e634d60a0ca0421e0d770976f041b7c39302361e566d6b1ffab3",
       "sources": [
         {
           "sha256": "9644d5094b09647483cb1160b5befb57cf56fd43bda79a05cff52bb0e2fdd020"
@@ -527,10 +527,10 @@
     },
     "src/robot/requirements.txt": {
       "mode": 420,
-      "sha256": "b97b811ecb26cb98031607d7cf9cc692b6dd6105224313b5285aa5ee6ded232f",
+      "sha256": "9e2a9ebb0095af89fcfb6d9453252d705475e5a32425a1568868f2367da8d71f",
       "sources": [
         {
-          "sha256": "5ccb034f7cef10b2ece9f57fa1e222b86bdd092df37156f37d269c9804e2ddeb"
+          "sha256": "c4a4ca4fc43b4f6ff734bbc9a5a1975735f5a0c0664f16e24bb01031d3e87f3d"
         },
         {
           "sha256": "090beb68c663d2b094dad92f3a5b33bf492ba7006fbcc35e4825b96fc9372dde"
@@ -584,7 +584,7 @@
     }
   },
   "mapping_revision": {
-    "sha256": "c2b8e6b9cf8d5f3ee84b052b998dd2e0d758bd7518770a73dd2b30b82c684624"
+    "sha256": "5f1ee41e90f1de93d319e6dc0b9c73211b98cb31160e92ff04ddac0e3da6f8e2"
   },
   "ownership_origin": {
     "revision": "aebc0196d561f09a6dca64adc0ecb01a07471cc9",
@@ -595,11 +595,11 @@
   "repository": "reforge-robotics/reforge-interface",
   "schema_version": 1,
   "sdk_candidate": {
-    "filename": "reforge_core-3.0.12-cp311-cp311-manylinux_2_28_x86_64.whl",
-    "sha256": "c15c0518ff8224766511e982fce921a62dd8559b914c3a9d9ac617275925ce75",
-    "url": "https://files.pythonhosted.org/packages/e8/0e/dda6bb5b32df28b48c2fec2e01c01576ca5c0166db3e164083731cea5584/reforge_core-3.0.12-cp311-cp311-manylinux_2_28_x86_64.whl"
+    "filename": "reforge_core-3.1.0-cp311-cp311-manylinux_2_28_x86_64.whl",
+    "sha256": "7c4337240211a6ff446be9a8d48a2117ebc5f1003d032cf7342c639baf94dfb1",
+    "url": "https://files.pythonhosted.org/packages/ef/d7/33cba2238cd2736317306e8e3a0bda45b85eff3cb11fc6ac18f7e69f7927/reforge_core-3.1.0-cp311-cp311-manylinux_2_28_x86_64.whl"
   },
   "source_input_basis": "working_tree",
-  "source_revision": "6cb62b0484db9b712d0bd31eb27a1b7273245bf5",
+  "source_revision": "73bb0159e72863f2cabd58bc7ece506240daafb6",
   "target": "ufactory_xarm"
 }
