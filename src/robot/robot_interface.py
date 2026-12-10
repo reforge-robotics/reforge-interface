@@ -10,7 +10,6 @@ import time
 from collections.abc import Coroutine, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from functools import wraps
-from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import as_file, files
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -54,7 +53,10 @@ import threading
 
 from reforge_core.hw_interfaces.arm_client import ArmClient
 from reforge_core.hw_interfaces.imu_recorder import ImuRecorder
-from reforge_core.calibration.paths import subsystem_path
+from reforge_core.calibration.paths import (
+    subsystem_path,
+    validate_subsystem_identity,
+)
 from reforge_core.calibration.run_helpers import RobotInterfaceFactory
 from reforge_core.util.runtime_urdf import build_selected_arm_urdf
 from reforge_core.util.utility import rotation_matrix_to_quaternion  # {~.~}
@@ -66,18 +68,28 @@ if TYPE_CHECKING:
 # model geometry, calibration paths, and uploaded data aligned with this value.
 subsystem_id: str = "left"
 subsystem_id_values: tuple[str, ...] = ("left", "right")
-left_used = subsystem_id == "left"
+_CONFIGURED_SUBSYSTEM_ID = subsystem_id
+
+# These bindings exist for static analysis and are replaced by the configured
+# default below before the module finishes importing.
+left_used: bool = False
+AXOL_SIDE: str = ""
+AXOL_CAN_CHANNEL: Any = None
+AXOL_SDK_ARM_ATTRIBUTE: str = ""
+AXOL_TCP_LINK: str = ""
+AXOL_URDF_JOINT_NAMES: tuple[str, ...] = ()
+FULL_STRETCH_JOINTS: list[float] = []
+FULL_STRETCH_XYZ: list[float] = []
+FULL_STRETCH_QUAT: list[float] = []
+AXOL_REST_JOINTS: list[float] = []
+DATA_LOCATION_PREFIX: str = ""
+SIM_DATA_LOCATION_PREFIX: str = ""
 
 # ========== PER-ARM PARAMETERS =============
-AXOL_SIDE = subsystem_id
-AXOL_CAN_CHANNEL = CAN_LEFT if left_used else CAN_RIGHT
-AXOL_SDK_ARM_ATTRIBUTE = AXOL_SIDE
-AXOL_TCP_LINK = f"{AXOL_SIDE}_gripper"
 AXOL_JOINT_NAMES = tuple(joint.value for joint in ARM_JOINTS)
-AXOL_URDF_JOINT_NAMES = tuple(urdf_arm_joint_names(is_left=left_used))
 
 INTEGRATION_ID = "almond_arm"
-BOT_ID = ""
+BOT_ID: dict[str | None, str] = {"left": "", "right": ""}
 # Resolve the source bimanual and generated arm models from this adapter package.
 # The upstream ox-cart model is the sole user-configured model. Runtime routes
 # materialize one fixed-body/seven-joint view inside a scoped temporary folder.
@@ -86,17 +98,8 @@ URDF_PATH = "urdf/axol_ox_cart.urdf"
 # encoder noise away from the URDF's straight-arm limit.
 RIGHT_FULL_STRETCH_JOINTS = [-np.pi / 2, 0.0, 0.0, -0.05, 0.0, 0.0, 0.0]
 LEFT_FULL_STRETCH_JOINTS = [np.pi / 2, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0]
-FULL_STRETCH_JOINTS = (
-    LEFT_FULL_STRETCH_JOINTS if left_used else RIGHT_FULL_STRETCH_JOINTS
-)
 # TCP pose of FULL_STRETCH_JOINTS in the upstream ox-cart world frame
 # ([x, y, z], [qx, qy, qz, qw]).
-FULL_STRETCH_XYZ = [0.71151, 0.19958 if left_used else -0.19958, 0.877453]
-FULL_STRETCH_QUAT = (
-    [0.512342, 0.512342, -0.487345, -0.487345]
-    if left_used
-    else [0.512341, 0.512344, -0.487344, -0.487346]
-)
 DEFAULT_TCP_PAYLOAD = 0.0
 
 # ========== COMMON PARAMETERS ==============
@@ -105,9 +108,6 @@ FULL_STRETCH_POSE_OVERRIDE = None  # {~.~} list of home pose (xyz and quaternion
 AXOL_MAX_JOINT_SPEED = 2.0 * np.pi
 AXOL_MAX_JOINT_ACCELERATION = 3.5 * 2.0 * np.pi
 # Rest pose and return speed match `axol teleop`'s reset (0.63 rad/s average).
-AXOL_REST_JOINTS = (
-    VRTeleopConfig().rest_pose_left if left_used else VRTeleopConfig().rest_pose_right
-).tolist()
 AXOL_REST_SPEED_PERCENT = 15.0
 AXOL_REST_TOLERANCE = 0.02  # [rad]
 
@@ -120,27 +120,69 @@ AXOL_GRIPPER_POSITION_TOLERANCE = 0.02
 AXOL_GRIPPER_VELOCITY_TOLERANCE_RAD_S = 0.05
 AXOL_GRIPPER_CONTACT_TORQUE_FRACTION = 0.8
 AXOL_GRIPPER_ARM_SPEED_TOLERANCE_RAD_S = 0.02
-# Fraction of the gripper torque limit above which the motor is treated as holding
-# a payload at connect. Needs hardware tuning.
-AXOL_GRIPPER_HELD_TORQUE_FRACTION = 0.05
 
 # General constants
 IS_DEGREES = False  # {~.~} [CHANGE TO TRUE IF ROBOT USES DEGREES]
+
+
 # Anchored to this package so data lands in src/robot/data/<date> from any working directory.
-DATA_LOCATION_PREFIX = str(
-    subsystem_path(
-        Path(__file__).resolve().parent / "data",
-        subsystem_id,
+def _configure_subsystem(selected_subsystem_id: str) -> None:
+    """Derive Almond hardware, model, calibration, and data settings by arm.
+
+    Args:
+        selected_subsystem_id: Configured or CLI-selected arm identity.
+
+    Raises:
+        ValueError: If the selected identity is not a declared Almond arm.
+    """
+    global subsystem_id, left_used, AXOL_SIDE, AXOL_CAN_CHANNEL
+    global AXOL_SDK_ARM_ATTRIBUTE, AXOL_TCP_LINK
+    global AXOL_URDF_JOINT_NAMES, FULL_STRETCH_JOINTS, FULL_STRETCH_XYZ
+    global FULL_STRETCH_QUAT, AXOL_REST_JOINTS, DATA_LOCATION_PREFIX
+    global SIM_DATA_LOCATION_PREFIX
+
+    validate_subsystem_identity(
+        selected_subsystem_id,
         subsystem_id_values,
     )
-)
-SIM_DATA_LOCATION_PREFIX = str(
-    subsystem_path(
-        Path(__file__).resolve().parent / "data" / "sim",
-        subsystem_id,
-        subsystem_id_values,
+    subsystem_id = selected_subsystem_id
+    left_used = subsystem_id == "left"
+    AXOL_SIDE = subsystem_id
+    AXOL_CAN_CHANNEL = CAN_LEFT if left_used else CAN_RIGHT
+    AXOL_SDK_ARM_ATTRIBUTE = AXOL_SIDE
+    AXOL_TCP_LINK = f"{AXOL_SIDE}_gripper"
+    AXOL_URDF_JOINT_NAMES = tuple(urdf_arm_joint_names(is_left=left_used))
+    FULL_STRETCH_JOINTS = (
+        LEFT_FULL_STRETCH_JOINTS if left_used else RIGHT_FULL_STRETCH_JOINTS
     )
-)
+    FULL_STRETCH_XYZ = [0.71151, 0.19958 if left_used else -0.19958, 0.877453]
+    FULL_STRETCH_QUAT = (
+        [0.512342, 0.512342, -0.487345, -0.487345]
+        if left_used
+        else [0.512341, 0.512344, -0.487344, -0.487346]
+    )
+    AXOL_REST_JOINTS = (
+        VRTeleopConfig().rest_pose_left
+        if left_used
+        else VRTeleopConfig().rest_pose_right
+    ).tolist()
+    DATA_LOCATION_PREFIX = str(
+        subsystem_path(
+            Path(__file__).resolve().parent / "data",
+            subsystem_id,
+            subsystem_id_values,
+        )
+    )
+    SIM_DATA_LOCATION_PREFIX = str(
+        subsystem_path(
+            Path(__file__).resolve().parent / "data" / "sim",
+            subsystem_id,
+            subsystem_id_values,
+        )
+    )
+
+
+_configure_subsystem(_CONFIGURED_SUBSYSTEM_ID)
 
 _CommandParams = ParamSpec("_CommandParams")
 _CommandResult = TypeVar("_CommandResult")
@@ -214,6 +256,8 @@ def prepare_cli_session(
 ) -> Iterator[tuple[RobotInterfaceFactory, Path]]:
     """Prepare Almond CLI resources and clean up interfaces created by dispatch.
 
+    Apply the selected arm before deriving its URDF, hardware channels, poses,
+    and data paths. A missing CLI selection uses the configured module default.
     The selected simulator model is materialized with its referenced meshes
     in one hidden temporary directory. That directory remains alive through
     dispatch and interface cleanup. Callers supplying a simulator override
@@ -225,6 +269,14 @@ def prepare_cli_session(
     Yields:
         Live-interface factory and selected model filesystem path.
     """
+    selected_subsystem_id = getattr(args, "subsystem_id", None)
+    _configure_subsystem(
+        _CONFIGURED_SUBSYSTEM_ID
+        if selected_subsystem_id is None
+        else selected_subsystem_id
+    )
+    RobotInterface.subsystem_id = subsystem_id
+
     resource_stack = ExitStack()
     opened: list[RobotInterface] = []
     primary_error: BaseException | None = None
@@ -345,7 +397,7 @@ class RobotInterface(ArmClient):
         local_ip: str = "",
         ext_token: str = "",
         api_token: str = "",
-        robot_id: str = BOT_ID,
+        robot_id: str | None = None,
         use_reforge_imu: bool = USE_REFORGE_IMU,
         imu_record_mode: Literal["streaming", "logging"] = DEFAULT_IMU_RECORD_MODE,
         imu_comm_mode: Literal["ble", "usb", "virtual"] = DEFAULT_IMU_COMM_MODE,
@@ -472,9 +524,8 @@ class RobotInterface(ArmClient):
 
         # define axol states - motion, teaching, P2P
         self._axol_motion_enabled = False
-        self._axol_pd_epoch = object()
-        # Set before the first gripper motion, or at bring-up when the gripper is
-        # found holding a payload; a used gripper may hold a payload at shutdown.
+        # Set before the first gripper motion; a used gripper may hold a payload at
+        # shutdown.
         self.gripper_used = False
         # Operator consent before shutdown opens the gripper. Must return a bool; only
         # an exact True consents. Replace this attribute to route the question through
@@ -525,7 +576,7 @@ class RobotInterface(ArmClient):
             if active_arm is None or inactive_arm is not None:
                 raise RuntimeError("Axol did not isolate the selected arm.")
 
-            self.id = robot_id
+            self.id = BOT_ID[subsystem_id] if robot_id is None else robot_id
             # enable() below calibrates the gripper, so reject a missing motor or
             # unusable limits before any jaw motion.
             if Joint.GRIPPER not in active_arm.motors:
@@ -779,33 +830,6 @@ class RobotInterface(ArmClient):
                 "Axol gripper control requires a stationary arm with fresh feedback."
             )
         return command
-
-    async def _axol_connect_gripper_state(self, robot: Axol) -> tuple[float, float]:
-        """Read the gripper opening and torque from telemetry newer than enable().
-
-        Args:
-            robot: The SDK session whose enable() has just returned.
-
-        Returns:
-            Normalized gripper opening and absolute gripper torque [Nm].
-
-        Raises:
-            RuntimeError: If no post-enable telemetry arrives before the telemetry
-                timeout or the feedback is non-finite.
-        """
-        arm = getattr(robot, AXOL_SDK_ARM_ATTRIBUTE)
-        motor = arm.motors[Joint.GRIPPER]
-        loop = asyncio.get_running_loop()
-        enabled_s = time.time()
-        deadline_s = loop.time() + AXOL_GRIPPER_TELEMETRY_TIMEOUT_S
-        while motor.feedback_ts <= enabled_s:
-            if loop.time() >= deadline_s:
-                raise RuntimeError("Axol gripper telemetry is stale or unavailable.")
-            await asyncio.sleep(1.0 / ROBOT_MAX_FREQ)
-        opening, torque = float(arm.positions[-1]), abs(float(motor.torque))
-        if not np.all(np.isfinite((opening, torque))):
-            raise RuntimeError("Axol gripper feedback is non-finite.")
-        return opening, torque
 
     async def _axol_gripper_move(self, closed: bool) -> None:
         """Hold the arm while the gripper settles at an endpoint or on contact.
@@ -1284,15 +1308,6 @@ class RobotInterface(ArmClient):
         if not self._axol_motion_enabled:
             # Axol uses the same mode for position and servo control
             self._run_axol(robot.enable())
-            # A gripper left holding by a previous disconnect() keeps its grasp
-            # through enable(), so detect a payload before motion is marked enabled.
-            arm = getattr(robot, AXOL_SDK_ARM_ATTRIBUTE)
-            opening, torque = self._run_axol(self._axol_connect_gripper_state(robot))
-            if torque >= (
-                AXOL_GRIPPER_HELD_TORQUE_FRACTION * arm._arm_config.gripper.torque_limit
-            ):
-                self.gripper_used = True
-                self._axol_gripper_target = float(np.clip(opening, 0.0, 1.0))
             self._axol_motion_enabled = True
         if robot.fault is not None:
             raise RuntimeError(f"Axol realtime core faulted: {robot.fault}")  # {~.~}
@@ -1343,7 +1358,6 @@ class RobotInterface(ArmClient):
         robot = self._require_connected_arm()
         if self._axol_loop is None:
             raise RuntimeError("Axol event loop is not initialized.")
-        self._axol_pd_epoch = object()
         self._axol_teaching_stop.clear()
         self._axol_teaching_future = asyncio.run_coroutine_threadsafe(
             self._axol_teaching_loop(robot), self._axol_loop
@@ -1520,85 +1534,6 @@ class RobotInterface(ArmClient):
             )
         return validated
 
-    def _current_pd_tuner_target(self) -> tuple[object, ...] | None:
-        """Identify the verified Axol impedance target on the SDK event loop.
-
-        Returns:
-            Identity of the current PD epoch, arm, and ordered joint configs,
-            or None when the pinned PD command path cannot be established.
-        """
-        robot = self.robot
-        if (
-            not isinstance(robot, Axol)
-            or not self._axol_motion_enabled
-            or self._axol_disconnect_pending
-            or robot.fault is not None
-            or robot.limp is not None
-            or self._axol_teaching_future is not None
-            or self.num_joints != len(ARM_JOINTS)
-        ):
-            return None
-        try:
-            if version("almond-axol") != "0.2.47":
-                return None
-        except PackageNotFoundError:
-            return None
-        arm = getattr(robot, AXOL_SDK_ARM_ATTRIBUTE, None)
-        config = getattr(arm, "_arm_config", None)
-        joints = tuple(getattr(config, joint.value, None) for joint in ARM_JOINTS)
-        if any(joint is None for joint in joints):
-            return None
-        return (self._axol_pd_epoch, robot, arm, config, *joints)
-
-    @_serialize_axol_command
-    def pd_tuner_apply_target(self) -> object | None:
-        """Capture the connected Axol PD target before acquisition.
-
-        Returns:
-            The run-bound control identity, or None if it cannot be verified.
-        """
-        if self._axol_loop is None:
-            return None
-
-        async def current_target() -> object | None:
-            """Read the target on its owning SDK loop."""
-            return self._current_pd_tuner_target()
-
-        return self._run_axol(current_target())
-
-    @_serialize_axol_command
-    def apply_tuned_pd_gains(
-        self,
-        *,
-        expected_target: object,
-        p_gains: np.ndarray,
-        d_gains: np.ndarray,
-        cancellation_check: Callable[[], None] | None = None,
-    ) -> bool:
-        """Apply P/D gains only if the captured Axol controller still owns the run.
-
-        Args:
-            expected_target: Identity returned by the PD pre-capture check.
-            p_gains: Tuned proportional gains in canonical arm order.
-            d_gains: Tuned derivative gains in canonical arm order.
-            cancellation_check: Optional stop checkpoint before any gain mutation.
-
-        Returns:
-            Whether the gains were persisted and installed in the live PD config.
-        """
-        if (
-            not isinstance(expected_target, tuple)
-            or self._axol_loop is None
-            or self.robot is None
-        ):
-            return False
-        return self._write_motor_gains(
-            p_gains,
-            d_gains,
-            expected_pd_target=expected_target,
-            cancellation_check=cancellation_check,
-        )
-
     @_serialize_axol_command
     def write_motor_gains(
         self,
@@ -1631,27 +1566,6 @@ class RobotInterface(ArmClient):
             raise ValueError("Axol does not support integral gain control.")
         if p_gains is None and d_gains is None:
             return
-        self._write_motor_gains(p_gains, d_gains)
-
-    def _write_motor_gains(
-        self,
-        p_gains: np.ndarray | None,
-        d_gains: np.ndarray | None,
-        *,
-        expected_pd_target: tuple[object, ...] | None = None,
-        cancellation_check: Callable[[], None] | None = None,
-    ) -> bool:
-        """Persist and apply validated gains while the caller owns the command lock.
-
-        Args:
-            p_gains: Proportional gains or None to preserve the current values.
-            d_gains: Derivative gains or None to preserve the current values.
-            expected_pd_target: Optional target that must still match before applying.
-            cancellation_check: Optional checkpoint before persistence and live update.
-
-        Returns:
-            Whether the update was performed.
-        """
         validated_p_gains = (
             None
             if p_gains is None
@@ -1672,19 +1586,8 @@ class RobotInterface(ArmClient):
         if self._axol_loop is None:
             raise RuntimeError("Axol event loop is not initialized.")
 
-        async def persist_and_apply() -> bool:
-            """Verify any reviewed target and apply on the same Axol loop turn."""
-            if expected_pd_target is not None:
-                current_target = self._current_pd_tuner_target()
-                if (
-                    current_target is None
-                    or len(current_target) != len(expected_pd_target)
-                    or any(
-                        current is not expected
-                        for current, expected in zip(current_target, expected_pd_target)
-                    )
-                ):
-                    return False
+        async def persist_and_apply() -> None:
+            """Persist gain values and update live joint configs on the Axol loop."""
             robot = self.robot
             if robot is None:
                 raise RuntimeError("Axol robot is not initialized.")
@@ -1732,8 +1635,6 @@ class RobotInterface(ArmClient):
                     joint_config.kd_host
                 )
             values[f"axol.{AXOL_SIDE}_stiffness"] = 1.0
-            if cancellation_check is not None:
-                cancellation_check()
             load_store(strict=True).update(values=values)
 
             for joint_index, joint in enumerate(ARM_JOINTS):
@@ -1743,9 +1644,7 @@ class RobotInterface(ArmClient):
                 if validated_d_gains is not None:
                     joint_config.kd = float(validated_d_gains[joint_index])
 
-            return True
-
-        return self._run_axol(persist_and_apply())
+        self._run_axol(persist_and_apply())
 
     @_serialize_axol_command
     def command_joint_trajectory(
