@@ -45,21 +45,20 @@ from reforge_core.app import (
 from reforge_core.calibration.backlash_planning import BacklashRangeBounds
 from reforge_core.calibration.base_joint_planning import BaseJointLimit
 from reforge_core.calibration.credentials import resolve_reforge_api_key
-from reforge_core.calibration.pd_tuner_result import PD_TUNER_NO_BETTER_GAINS_MESSAGE
+from reforge_core.calibration.pd_tuner_result import (
+    PD_GAINS_SAVED,
+    PD_TUNER_NO_BETTER_GAINS_MESSAGE,
+)
 from reforge_core.calibration.runner import (
     CalibrationRequest,
     pd_tuner_capture_unavailable_reason,
     run_calibration,
 )
 from reforge_core.calibration.paths import validate_subsystem_identity
+from reforge_core.calibration.run_helpers import resolve_robot_id
 from reforge_core.control.pd_tuner import (
     PD_GAINS_APPLIED,
-    PD_GAINS_APPLY_FAILED,
-    PD_GAINS_APPLY_SKIPPED,
-    PD_GAINS_SAVED,
     apply_pd_tuner_gains,
-    capture_pd_tuner_apply_target,
-    supports_guarded_pd_apply,
 )
 from reforge_core.hw_interfaces.arm_client import ArmClient
 from reforge_core.util.utility import SysIdType
@@ -81,8 +80,8 @@ class CloudFollowupError(RuntimeError):
     """Report uncertain Cloud completion while retaining captured evidence."""
 
 
-class PDGainApplicationError(RuntimeError):
-    """Report a failed gain write with the accepted result already saved."""
+class PDGainApplicationError(CloudFollowupError):
+    """Report failed gain application after retaining the validated JSON."""
 
 
 class _JointPositionSubscription(Protocol):
@@ -377,7 +376,9 @@ def canonical_app_defaults(
         payload_com = (0.0, 0.0, 0.0)
     defaults: dict[str, object] = {
         "robot_ip": "",
-        "robot_id": str(getattr(module, "BOT_ID", "")),
+        "robot_id": resolve_robot_id(
+            getattr(module, "BOT_ID", ""), getattr(module, "subsystem_id", None)
+        ),
         "local_ip": "",
         "output_root": str(module.DATA_LOCATION_PREFIX),
         "urdf_path": "",
@@ -823,12 +824,15 @@ def _delegate_calibration_cloud_action(
     robot_id: str,
     subsystem_id: str | None,
     subsystem_id_values: tuple[str, ...] | None,
+    robot_interface: ArmClient,
     context: RunContext,
-) -> tuple[ArtifactReference, Mapping[str, Any]] | None:
+) -> ArtifactReference | None:
     """Download accepted Cloud results using the selected adapter identity.
 
     PD copies the accepted installed JSON into the caller's owned capture
-    directory and returns its artifact reference and accepted gains.
+    directory, reports it as an artifact, then applies the gains through the
+    connected adapter. A failed write retains the JSON and may leave controller
+    gains partially changed.
     Cancellation interrupts local observation, not the remote job.
 
     Args:
@@ -838,11 +842,11 @@ def _delegate_calibration_cloud_action(
         robot_id: Reviewed robot identity for the Cloud request.
         subsystem_id: Selected adapter subsystem, if any.
         subsystem_id_values: Adapter-declared subsystem identities, if any.
+        robot_interface: Connected adapter that owns the gain writer.
         context: Status and cooperative cancellation callbacks for this run.
 
     Returns:
-        The saved PD JSON reference and accepted gains, or None when no PD
-        result was produced.
+        The saved PD JSON reference, or None when there is no PD result.
 
     Raises:
         ValueError: If the installed JSON differs from the accepted result.
@@ -870,14 +874,24 @@ def _delegate_calibration_cloud_action(
         saved_json = run_helpers.save_pd_tuner_result(
             api_manager, data_folder, gains_artifact
         )
-        return (
-            ArtifactReference(
-                name="PD Tuner gains JSON",
-                uri=str(saved_json),
-                media_type="application/json",
-            ),
-            gains_artifact,
+        artifact = ArtifactReference(
+            name="PD Tuner gains JSON",
+            uri=str(saved_json),
+            media_type="application/json",
         )
+        context.report_artifact(artifact)
+        try:
+            context.raise_if_cancelled()
+            apply_pd_tuner_gains(robot_interface, gains_artifact)
+        except RunCancelled:
+            raise
+        except Exception as error:
+            raise PDGainApplicationError(
+                f"PD gains JSON was retained at {saved_json}; controller gain "
+                "application failed and gains may have been partially changed. "
+                "No rollback was attempted."
+            ) from error
+        return artifact
     run_helpers._run_model_generation_with_fine_tune_fallback(
         api_manager=api_manager,
         data_folder=data_folder,
@@ -1156,7 +1170,7 @@ def _constructor_kwargs(
     unsupported = set(extra) - accepted
     if unsupported:
         raise ValueError(
-            f"Unsupported {module.BOT_ID or 'robot'} constructor setting(s): "
+            f"Unsupported {configuration['robot_id'] or 'robot'} constructor setting(s): "
             f"{', '.join(sorted(unsupported))}."
         )
     values = {key: value for key, value in defaults.items() if key in accepted}
@@ -1345,7 +1359,7 @@ class CanonicalCalibrationProvider(ArmClientProvider):
             (
                 trossen_profile.robot_id
                 if trossen_profile is not None
-                else getattr(module, "BOT_ID", "")
+                else defaults["robot_id"]
             ),
         )
         if not isinstance(robot_id, str):
@@ -1686,10 +1700,6 @@ class CanonicalCalibrationProvider(ArmClientProvider):
         selected_calibration.pop("robot_id", None)
         selected_calibration.pop("pd_tuner_gains", None)
         safe_settings["calibration"] = _safe_review_value(selected_calibration)
-        if workflow_name == "pd_tuner" and not connect_test_requested:
-            safe_settings["pd_auto_apply"] = supports_guarded_pd_apply(
-                module.RobotInterface
-            )
         safe_settings["workflow_availability"] = {
             workflow: {
                 "available": not (workflow == "pd_tuner" and pd_unavailable),
@@ -1945,7 +1955,6 @@ class CanonicalCalibrationProvider(ArmClientProvider):
                 robot_id=cast(str, configuration["robot_id"]),
                 api_token=token,
                 integration_id=self._integration_id,
-                pd_apply_reviewed=configuration.get("pd_auto_apply") is True,
             )
 
         return create
@@ -2025,7 +2034,6 @@ class SharedCalibrationCapture:
         robot_id: str,
         api_token: str | None,
         integration_id: str,
-        pd_apply_reviewed: bool = False,
     ) -> None:
         """Store one request and initialize run-local cleanup ownership."""
         self._arm = arm
@@ -2034,7 +2042,6 @@ class SharedCalibrationCapture:
         self._robot_id = robot_id
         self._api_token = api_token
         self._integration_id = integration_id
-        self._pd_apply_reviewed = pd_apply_reviewed
         self._run_root: Path | None = None
         self._run_root_identity: tuple[int, int] | None = None
         self._output_folder: Path | None = None
@@ -2072,12 +2079,6 @@ class SharedCalibrationCapture:
                 or self._request.should_use_joint_tracker_mpc
             ):
                 self._cloud_handoff_started = True
-            pd_target = (
-                capture_pd_tuner_apply_target(self._arm)
-                if self._request.sysid_type is SysIdType.PD_TUNER
-                and self._pd_apply_reviewed
-                else None
-            )
             pd_outcome = PD_GAINS_SAVED
             context.report_status("Preparing shared Reforge calibration workflow")
             output_folder = run_calibration(
@@ -2124,38 +2125,23 @@ class SharedCalibrationCapture:
                         subsystem_id_values=getattr(
                             self._arm, "subsystem_id_values", None
                         ),
+                        robot_interface=self._arm,
                         context=context,
                     )
                 except RunCancelled:
+                    raise
+                except PDGainApplicationError:
                     raise
                 except Exception:
                     raise CloudFollowupError(
                         "Cloud follow-up failed; captured data retained. Review the remote job before submitting again."
                     ) from None
                 if cloud_result is not None:
-                    self._cloud_artifact, gains_artifact = cloud_result
-                    context.raise_if_cancelled()
-                    if self._pd_apply_reviewed:
-                        if pd_target is not None:
-                            context.report_status(
-                                "Verifying the PD controller for gain application"
-                            )
-                        try:
-                            applied = apply_pd_tuner_gains(
-                                self._arm,
-                                gains_artifact,
-                                expected_target=pd_target,
-                                cancellation_check=context.raise_if_cancelled,
-                            )
-                        except RunCancelled:
-                            raise
-                        except Exception:
-                            raise PDGainApplicationError(
-                                PD_GAINS_APPLY_FAILED
-                            ) from None
-                        pd_outcome = (
-                            PD_GAINS_APPLIED if applied else PD_GAINS_APPLY_SKIPPED
-                        )
+                    self._cloud_artifact = cloud_result
+                    if self._request.sysid_type is SysIdType.PD_TUNER:
+                        pd_outcome = PD_GAINS_APPLIED
+                    else:
+                        context.raise_if_cancelled()
                 elif self._request.sysid_type is SysIdType.PD_TUNER:
                     pd_outcome = PD_TUNER_NO_BETTER_GAINS_MESSAGE
             artifact = self._artifact()
