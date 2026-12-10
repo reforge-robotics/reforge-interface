@@ -72,13 +72,10 @@ export YASKAWA_FEEDBACK_RATE_HZ=25
 unset YASKAWA_COMMAND_RATE_HZ
 ```
 
-Live motion additionally requires the operator to confirm servo power with the
-exact acknowledgement below. The interface reads it at each motion gate and
-does not power servos itself.
-
-```bash
-export YASKAWA_SERVO_POWER_CONFIRMED=I_CONFIRM_SERVOS_ARE_ON
-```
+Live motion requires Play mode and Remote control, checked at each motion gate.
+The interface never powers servos: the supplied SDK has no servo-state getter,
+so a servo-off controller rejects the command (vendor status 16) and the client
+reports a prerequisite error, stops the task and releases its session.
 
 The adapter loads the supplied `NEX07C00/NEX07C00.urdf`. Availability of this
 geometry does not itself validate the installed controller variant, SDK joint
@@ -156,10 +153,9 @@ select a different adapter.
 
 5. Before calibration, have the operator verify the robot-specific joint
    mapping, limits, workspace clearance, tool/payload, Play mode, Remote state,
-   servo state, and stop procedure. Then set the explicit motion gate:
+   servo state, and stop procedure. Then set the feedback rate:
 
    ```bash
-   export YASKAWA_SERVO_POWER_CONFIRMED=I_CONFIRM_SERVOS_ARE_ON
    export YASKAWA_FEEDBACK_RATE_HZ=25
    unset YASKAWA_COMMAND_RATE_HZ
    ```

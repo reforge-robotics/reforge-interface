@@ -49,7 +49,6 @@ BOT_ID = "yaskawa-nex7"
 URDF_PATH = "urdf/NEX07C00/NEX07C00.urdf"
 ROBOT_MAX_FREQ = 250  # ACU monitor request ceiling [Hz], not a proven stable rate.
 DEFAULT_FEEDBACK_RATE_HZ = 25.0
-SERVO_CONFIRMATION_TEXT = "I_CONFIRM_SERVOS_ARE_ON"
 DEFAULT_QUEUED_MOVE_SPEED_PERCENT = 10.0
 DEFAULT_QUEUED_ACCELERATION_PERCENT = 20.0
 IK_POSITION_TOLERANCE_M = 1.0e-3
@@ -136,12 +135,6 @@ def _optional_positive_environment_float(name: str) -> float | None:
     if raw_value is None:
         return None
     return _positive_environment_float(name, 1.0)
-
-
-def _operator_servo_confirmation() -> bool:
-    """Return whether the operator set the exact live-motion acknowledgement."""
-
-    return os.environ.get("YASKAWA_SERVO_POWER_CONFIRMED") == SERVO_CONFIRMATION_TEXT
 
 
 class RobotInterface(ArmClient):
@@ -303,7 +296,6 @@ class RobotInterface(ArmClient):
                     read_only_client,
                     transport,
                     cycle_period_s=1.0 / command_rate_hz,
-                    servo_power_confirmation=_operator_servo_confirmation,
                 )
             selected_read_only_client = (
                 motion_client.state_client
@@ -600,7 +592,7 @@ class RobotInterface(ArmClient):
         )
 
     def enter_servo_mode(self) -> Optional[int | None]:
-        """Start an incremental session after an operator enables the servos.
+        """Start an incremental session on the injected motion client.
 
         Raises:
             NotImplementedError: If no explicit motion client was injected.

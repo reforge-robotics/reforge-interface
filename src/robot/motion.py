@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
@@ -147,23 +147,19 @@ class YaskawaMotionTransport(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class MotionPrerequisites:
-    """Snapshot of state required before a motion call.
+    """Snapshot of controller state required before a motion call.
 
-    Servo power is not part of the supplied read-only ACU contract.  The
-    optional value records an explicit operator confirmation when one was
-    supplied; ``None`` means that the state is unknown and motion must remain
-    blocked.
+    Servo power is not part of the supplied read-only ACU contract. The
+    controller rejects motion while servo power is off (vendor status 16),
+    which surfaces as ``YaskawaMotionPrerequisiteError`` at the command.
 
     Args:
         mode: Current Teach/Play mode.
         remote_enabled: Whether Remote control is enabled.
-        servo_power_confirmed: Operator-provided servo-power confirmation, or
-            ``None`` when no confirmation source was configured.
     """
 
     mode: ControllerMode
     remote_enabled: bool
-    servo_power_confirmed: bool | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -428,10 +424,10 @@ class YaskawaMotionClient:
     """Own queued and incremental Yaskawa motion over an exact ACU boundary.
 
     The client never changes controller mode or servo power.  The supplied
-    SDK exposes no servo-state getter, so actual commands require a callable
-    operator/application confirmation that servo power is already enabled.
-    Any missing or false confirmation, mode change, feedback fault, timing
-    overrun, or transport failure fails closed and invalidates incremental
+    SDK exposes no servo-state getter, so a servo-off controller is detected
+    only through its rejection of the command (vendor status 16). Any Play or
+    Remote loss, mode change, feedback fault, timing overrun, controller
+    rejection, or transport failure fails closed and invalidates incremental
     ownership.
 
     Args:
@@ -440,9 +436,6 @@ class YaskawaMotionClient:
         cycle_period_s: Incremental command period [s].
         max_command_interval_s: Maximum host interval between commands [s].
         max_motion_timeout_s: Upper bound for target receive/send waits [s].
-        servo_power_confirmation: Operator-controlled callable returning
-            ``True`` only when servo power is known to be enabled.  ``None``
-            deliberately blocks live commands because the vendor has no getter.
         increment_timeout_s: ACU SetIncrementMove timeout [s]. Defaults to one
             configured incremental cycle.
 
@@ -458,7 +451,6 @@ class YaskawaMotionClient:
         cycle_period_s: float = 0.01,
         max_command_interval_s: float | None = None,
         max_motion_timeout_s: float = 30.0,
-        servo_power_confirmation: Callable[[], bool] | None = None,
         increment_timeout_s: float | None = None,
     ) -> None:
         """Configure an inert motion client around an existing state client."""
@@ -476,10 +468,6 @@ class YaskawaMotionClient:
         )
         if not math.isfinite(interval) or interval <= 0.0:
             raise ValueError("max_command_interval_s must be finite and positive.")
-        if servo_power_confirmation is not None and not callable(
-            servo_power_confirmation
-        ):
-            raise TypeError("servo_power_confirmation must be callable or None.")
         increment_timeout = (
             cycle_period_s if increment_timeout_s is None else increment_timeout_s
         )
@@ -495,7 +483,6 @@ class YaskawaMotionClient:
             self._max_motion_timeout_s, "max_motion_timeout_s"
         )
         self._increment_timeout_ms = increment_timeout_ms
-        self._servo_power_confirmation = servo_power_confirmation
         self._increment_task_no: int | None = None
         self._last_target_rad: tuple[float, ...] | None = None
         self._last_command_monotonic_s: float | None = None
@@ -514,53 +501,15 @@ class YaskawaMotionClient:
 
         return self._increment_task_no is not None
 
-    def _servo_power_status(self, *, required: bool) -> bool | None:
-        """Read the explicit operator confirmation without contacting a getter.
-
-        Args:
-            required: Whether an absent/false confirmation should raise.
-
-        Returns:
-            ``True``/``False`` from the configured confirmation callback, or
-            ``None`` when no callback exists and ``required`` is false.
-
-        Raises:
-            YaskawaMotionPrerequisiteError: If required confirmation is absent
-                or false.
-        """
-
-        if self._servo_power_confirmation is None:
-            if required:
-                raise YaskawaMotionPrerequisiteError(
-                    "Yaskawa servo power state is not exposed by the ACU SDK; "
-                    "provide explicit operator confirmation before motion."
-                )
-            return None
-        try:
-            confirmed = bool(self._servo_power_confirmation())
-        except Exception as exc:
-            raise YaskawaMotionPrerequisiteError(
-                "Yaskawa servo-power confirmation could not be read."
-            ) from exc
-        if required and not confirmed:
-            raise YaskawaMotionPrerequisiteError(
-                "Yaskawa motion requires servo power to be enabled by the operator."
-            )
-        return confirmed
-
-    def _prerequisites(
-        self, *, require_servo_power: bool = True
-    ) -> MotionPrerequisites:
-        """Read mode/Remote and explicit servo readiness, failing closed.
-
-        Args:
-            require_servo_power: Whether this operation will publish motion.
+    def _prerequisites(self) -> MotionPrerequisites:
+        """Read Play mode and Remote control, failing closed.
 
         Returns:
             Immutable prerequisite snapshot.
 
         Raises:
-            YaskawaMotionPrerequisiteError: If a required prerequisite is absent.
+            YaskawaMotionPrerequisiteError: If Play or Remote is absent or the
+                controller state cannot be read.
         """
 
         try:
@@ -577,13 +526,7 @@ class YaskawaMotionClient:
             raise YaskawaMotionPrerequisiteError(
                 "Yaskawa motion requires Remote control to be enabled."
             )
-        servo_power = self._servo_power_status(required=require_servo_power)
-        prerequisites = MotionPrerequisites(
-            mode=mode.mode,
-            remote_enabled=mode.remote_enabled,
-            servo_power_confirmed=servo_power,
-        )
-        return prerequisites
+        return MotionPrerequisites(mode=mode.mode, remote_enabled=mode.remote_enabled)
 
     def _invalidate_increment_session(self) -> None:
         """Forget a task so a changed prerequisite cannot reuse it."""
@@ -1002,9 +945,9 @@ class YaskawaMotionClient:
                 raise YaskawaMotionError(
                     "Yaskawa joint target exceeds the discovered position limits."
                 )
-        prerequisites = self._prerequisites(require_servo_power=False)
+        prerequisites = self._prerequisites()
         return {
-            "schema_version": "yaskawa-motion-preflight-2",
+            "schema_version": "yaskawa-motion-preflight-3",
             "safety": {
                 "dry_run": True,
                 "motion_published": False,
@@ -1013,8 +956,6 @@ class YaskawaMotionClient:
             "prerequisites": {
                 "mode": prerequisites.mode.value,
                 "remote_enabled": prerequisites.remote_enabled,
-                "servo_power_confirmed": prerequisites.servo_power_confirmed,
-                "servo_power_state_source": "operator_confirmation_or_unknown",
             },
             "command": {
                 "kind": "joint_absolute_angle",
