@@ -291,7 +291,7 @@ def load_config(path: str | Path) -> ReforgeCalibrationConfig:
         raise ValueError("calibration.start_pose must identify a configured pose.")
 
     record_mode = imu.get("record_mode", "streaming")
-    communication_mode = imu.get("communication_mode", "usb")
+    communication_mode = imu.get("communication_mode", "virtual")
     if not isinstance(record_mode, str) or record_mode not in {"streaming", "logging"}:
         raise ValueError("imu.record_mode must be 'streaming' or 'logging'.")
     if not isinstance(communication_mode, str) or communication_mode not in {

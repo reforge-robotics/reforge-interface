@@ -46,9 +46,8 @@ does not offer Backlash fine tuning or activate compensation. PD Tuner captures
 all joints from axis zero, runs base Cloud identification, downloads and
 validates the gains bundle, and saves `pd_tuner_gains.json` in that run's output
 directory. The host terminal prints its full path and Runs lists the JSON
-artifact. The browser confirmation shows whether the eligible adapter saves
-only or can also apply gains through a verified PD controller. The CLI uses
-the same guard. Almond can apply after saving. Trossen saves only, with
+artifact. Both the browser and CLI then apply P/D gains through
+`write_motor_gains()`. A failed write retains the JSON and fails the run. Trossen uses
 user-selected PD search bounds P 1–200 and D 0–5. P/PI tuning is a separate
 workflow. PD fine tuning, test mode, and MPC are unavailable.
 
