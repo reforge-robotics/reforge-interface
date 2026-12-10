@@ -3,15 +3,22 @@
 # Description: Specific code to create calibration interface for any Python Robot.
 # Version: 2.0
 
-from collections.abc import Mapping
+import argparse
+from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import Literal, Optional, Sequence
+from typing import Any, Literal, Optional, Sequence
 
 import numpy as np
+
 from reforge_core.hw_interfaces.arm_client import ArmClient
 from reforge_core.hw_interfaces.imu_recorder import ImuRecorder
-from reforge_core.calibration.paths import subsystem_path
+from reforge_core.calibration.paths import (
+    subsystem_path,
+    validate_subsystem_identity,
+)
+from reforge_core.calibration.run_helpers import RobotInterfaceFactory
 
 # ------NOTES-----
 # 1. Where you see the #{~.~} symbol, you need to make a change. Use Ctrl+F to find all instances.
@@ -39,7 +46,9 @@ from reforge_core.calibration.paths import subsystem_path
 
 # User constants - EDITS REQUIRED
 INTEGRATION_ID = "template"
-BOT_ID = ""  # {~.~} [CHANGE TO ROBOT's ID, IF NECESSARY] - can also enter as CLI argument (see run.py --help)
+# {~.~} [CHANGE TO ROBOT's ID PER SUBSYSTEM, IF NECESSARY] - e.g. {"left": "ID1", "right": "ID2"}
+# CLI override: --robot_id ID1 ID2 (see run.py --help)
+BOT_ID: dict[str | None, str] = {None: ""}
 URDF_PATH = "urdf/test_robot.urdf"  # {~.~} [CHANGE TO YOUR ROBOT'S URDF FILE PATH]
 ROBOT_MAX_FREQ = 250  # {~.~} [CHANGE TO ROBOT'S MAX SAMPLING FREQUENCY] in [Hz]
 
@@ -51,7 +60,8 @@ FULL_STRETCH_POSE_OVERRIDE = None  # {~.~} list of home pose (xyz and quaternion
 
 # General constants
 IS_DEGREES = False  # {~.~} [CHANGE TO TRUE IF ROBOT USES DEGREES]
-# For a single-subsystem robot, keep None/None to preserve its existing paths
+
+# For a single-subsystem robot (e.g., single arm), keep None/None to preserve its existing paths
 # and unscoped data. For multiple subsystems, set subsystem_id to the selected
 # subsystem and subsystem_id_values to all supported IDs, for example
 # ("left", "right"). Derive hardware, URDF/TCP, and local path choices from
@@ -59,6 +69,82 @@ IS_DEGREES = False  # {~.~} [CHANGE TO TRUE IF ROBOT USES DEGREES]
 # local to that subsystem. subsystem_path validates these declarations.
 subsystem_id: str | None = None
 subsystem_id_values: tuple[str, ...] | None = None
+DEFAULT_SUBSYSTEM_ID = subsystem_id
+# Keep this configured default stable while subsystem_id tracks the active choice.
+
+
+# {~.~} OPTIONAL: Derive side-specific settings in this function from the selected ID.
+# subsystem_path() must start from unscoped base roots.
+def _configure_subsystem(selected_subsystem_id: str | None) -> None:
+    """Validate and select the active subsystem for this module.
+
+    Args:
+        selected_subsystem_id: Configured default or CLI-selected identity.
+
+    Raises:
+        ValueError: If the identity is not in subsystem_id_values.
+    """
+    global subsystem_id
+
+    validate_subsystem_identity(selected_subsystem_id, subsystem_id_values)
+    subsystem_id = selected_subsystem_id
+    # {~.~} Set the hardware channel and local joint names/order for this ID.
+    # {~.~} Set the selected model/TCP and calibration start poses.
+    # {~.~} Derive data and sim roots from unscoped bases via subsystem_path().
+
+
+_configure_subsystem(DEFAULT_SUBSYSTEM_ID)  # Initialize direct/static callers.
+
+
+@contextmanager
+def prepare_cli_session(
+    args: argparse.Namespace,
+) -> Iterator[tuple[RobotInterfaceFactory, Path]]:
+    """Configure one CLI subsystem and scope its model resources.
+
+    Settings and the model path are prepared before the factory is yielded. The
+    launcher runs its command during the yield; when it finishes or raises,
+    ExitStack releases any package resources opened by this session.
+
+    Args:
+        args: Parsed CLI arguments from the robot launcher.
+
+    Yields:
+        A robot-interface factory and the model path used by the CLI command.
+    """
+    selected_subsystem_id = getattr(args, "subsystem_id", None)
+    if selected_subsystem_id is None:
+        selected_subsystem_id = DEFAULT_SUBSYSTEM_ID
+    _configure_subsystem(selected_subsystem_id)
+    RobotInterface.subsystem_id = subsystem_id
+
+    with ExitStack() as resources:
+        model_path = resources.enter_context(
+            as_file(files("robot").joinpath(URDF_PATH))
+        )
+        # {~.~} Prepare the selected URDF and its meshes, registering resources here.
+
+        def create_interface(**kwargs: Any) -> RobotInterface:
+            """Create a robot interface for this CLI session.
+
+            Args:
+                **kwargs: Constructor arguments supplied by the robot launcher.
+
+            Returns:
+                The initialized interface for the selected subsystem.
+
+            Raises:
+                NotImplementedError: Until robot-specific construction is added.
+            """
+            # {~.~} Construct the interface, register its idempotent close with
+            # resources.callback immediately after construction, then return it.
+            raise NotImplementedError(
+                "Implement the robot-specific CLI interface factory."
+            )
+
+        yield create_interface, model_path
+
+
 DATA_LOCATION_PREFIX = str(
     subsystem_path("src/robot/data", subsystem_id, subsystem_id_values)
 )  # {~.~} [CHANGE TO LOCATION DESIRED - will be robot/DATA_LOCATION_PREFIX/*]
@@ -78,7 +164,7 @@ MAX_ROBOT_JOINTS_BANDWIDTH = (
 
 # {~.~} IMU information
 USE_REFORGE_IMU = True
-DEFAULT_IMU_COMM_MODE: Literal["ble", "usb", "virtual"] = "usb"
+DEFAULT_IMU_COMM_MODE: Literal["ble", "usb", "virtual"] = "virtual"
 DEFAULT_IMU_RECORD_MODE: Literal["streaming", "logging"] = "streaming"
 DEFAULT_IMU_RECORD_FREQUENCY_HZ = ROBOT_MAX_FREQ
 
@@ -119,13 +205,15 @@ class RobotInterface(ArmClient):
     subsystem_id: str | None = subsystem_id
     subsystem_id_values: tuple[str, ...] | None = subsystem_id_values
 
+    # Python captures defaults when __init__ is defined. If TCP links vary by
+    # subsystem, use None and resolve the active link inside __init__.
     def __init__(
         self,
         robot_ip: str,
         local_ip: str = "",
         ext_token: str = "",
         api_token: str = "",
-        robot_id: str = BOT_ID,
+        robot_id: str | None = None,
         use_reforge_imu: bool = USE_REFORGE_IMU,
         imu_record_mode: Literal["streaming", "logging"] = DEFAULT_IMU_RECORD_MODE,
         imu_comm_mode: Literal["ble", "usb", "virtual"] = DEFAULT_IMU_COMM_MODE,
@@ -258,7 +346,7 @@ class RobotInterface(ArmClient):
             # -----------------------------------------
 
             # Set ID for robot
-            self.id = robot_id
+            self.id = BOT_ID[subsystem_id] if robot_id is None else robot_id
 
             # Should be equivalent to Dynamics model joints
             num_joints_sdk = len(self._get_joint_positions())

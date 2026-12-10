@@ -1,5 +1,5 @@
 mcap-protobuf-support<0.6,>=0.5
 numpy<3,>=2
 pydantic
-reforge-core[all,backlash_comp]
+reforge-core[all]
 scipy
