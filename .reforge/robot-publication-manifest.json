@@ -5,7 +5,7 @@
   "managed_files": {
     ".github/workflows/validate.yml": {
       "mode": 420,
-      "sha256": "0757ebcafb74bed7c32112f03b44b34cf5d096b51d250cb6586e236d8495e0e8",
+      "sha256": "243ccffec7b146d3e8fe203dee43736724db795d81242e4bd78a1e188170c7ef",
       "sources": [
         {
           "sha256": "c4022c2a4832555627e4801b0fde6d7f2e8d1643d7d5c632b7e45650b5a1cc94"
@@ -77,7 +77,7 @@
     },
     "src/robot/Dockerfile": {
       "mode": 420,
-      "sha256": "73c41f4c70393537be8ed2487b72e21100eb2834db26f90295bc41f6224b3fe4",
+      "sha256": "26e3435f359c485c35866cb5cd194024b4c600f02d0b4ebf864425c7ce8b5b38",
       "sources": [
         {
           "sha256": "9644d5094b09647483cb1160b5befb57cf56fd43bda79a05cff52bb0e2fdd020"
@@ -665,7 +665,7 @@
     }
   },
   "mapping_revision": {
-    "sha256": "5f1ee41e90f1de93d319e6dc0b9c73211b98cb31160e92ff04ddac0e3da6f8e2"
+    "sha256": "4d182a48ecdcb91271dd8b3d1c14c1955fe0950d96023554bae61fad47dcc32b"
   },
   "ownership_origin": {
     "revision": "7ca1840d90eabe820febc4c25e279ff92e42b185",
@@ -676,11 +676,11 @@
   "repository": "reforge-robotics/reforge-interface",
   "schema_version": 1,
   "sdk_candidate": {
-    "filename": "reforge_core-3.1.0-cp311-cp311-manylinux_2_28_x86_64.whl",
-    "sha256": "7c4337240211a6ff446be9a8d48a2117ebc5f1003d032cf7342c639baf94dfb1",
-    "url": "https://files.pythonhosted.org/packages/ef/d7/33cba2238cd2736317306e8e3a0bda45b85eff3cb11fc6ac18f7e69f7927/reforge_core-3.1.0-cp311-cp311-manylinux_2_28_x86_64.whl"
+    "filename": "reforge_core-3.1.2-cp311-cp311-manylinux_2_28_x86_64.whl",
+    "sha256": "5ceb29f3860c70448971d6c12553796faed6f75ab6df63bffcb5b487eb2e55f0",
+    "url": "https://files.pythonhosted.org/packages/d2/ef/c28c7ab158429acb3105a268c322c1829c138b271357326b39d3bccb6b2f/reforge_core-3.1.2-cp311-cp311-manylinux_2_28_x86_64.whl"
   },
   "source_input_basis": "working_tree",
-  "source_revision": "0901762c2b5dfb24530415d220f85bf1dc6e1163",
+  "source_revision": "3da7bd8bbacc965f88eb92f4c5982c1a9e832e27",
   "target": "trossen_arm"
 }
