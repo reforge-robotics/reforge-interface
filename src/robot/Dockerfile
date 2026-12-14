@@ -21,9 +21,9 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 ARG ROBOT_INTEGRATION_ID=denso_bcap
-ARG SDK_CANDIDATE_URL=https://files.pythonhosted.org/packages/ef/d7/33cba2238cd2736317306e8e3a0bda45b85eff3cb11fc6ac18f7e69f7927/reforge_core-3.1.0-cp311-cp311-manylinux_2_28_x86_64.whl
-ARG SDK_CANDIDATE_SHA256=7c4337240211a6ff446be9a8d48a2117ebc5f1003d032cf7342c639baf94dfb1
-ARG SDK_CANDIDATE_FILENAME=reforge_core-3.1.0-cp311-cp311-manylinux_2_28_x86_64.whl
+ARG SDK_CANDIDATE_URL=https://files.pythonhosted.org/packages/d2/ef/c28c7ab158429acb3105a268c322c1829c138b271357326b39d3bccb6b2f/reforge_core-3.1.2-cp311-cp311-manylinux_2_28_x86_64.whl
+ARG SDK_CANDIDATE_SHA256=5ceb29f3860c70448971d6c12553796faed6f75ab6df63bffcb5b487eb2e55f0
+ARG SDK_CANDIDATE_FILENAME=reforge_core-3.1.2-cp311-cp311-manylinux_2_28_x86_64.whl
 ENV REFORGE_ROBOT_DATA_DIR=/opt/reforge-interface/src/robot/data \
     REFORGE_ROBOT_MODELS_DIR=/opt/reforge-interface/src/robot/models
 
