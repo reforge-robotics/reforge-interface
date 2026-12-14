@@ -147,6 +147,24 @@ class YaskawaBridgeStub:
             response_deserializer=reforge__yaskawa__bridge__pb2.MotionResponse.FromString,
             _registered_method=True,
         )
+        self.StartIncrementMoveBuffer = channel.unary_unary(
+            "/reforge.yaskawa.bridge.v1.YaskawaBridge/StartIncrementMoveBuffer",
+            request_serializer=reforge__yaskawa__bridge__pb2.StartIncrementBufferRequest.SerializeToString,
+            response_deserializer=reforge__yaskawa__bridge__pb2.StartIncrementResponse.FromString,
+            _registered_method=True,
+        )
+        self.SendIncrementMoveBuffer = channel.unary_unary(
+            "/reforge.yaskawa.bridge.v1.YaskawaBridge/SendIncrementMoveBuffer",
+            request_serializer=reforge__yaskawa__bridge__pb2.SendIncrementBufferRequest.SerializeToString,
+            response_deserializer=reforge__yaskawa__bridge__pb2.SendIncrementBufferResponse.FromString,
+            _registered_method=True,
+        )
+        self.StopIncrementMoveBuffer = channel.unary_unary(
+            "/reforge.yaskawa.bridge.v1.YaskawaBridge/StopIncrementMoveBuffer",
+            request_serializer=reforge__yaskawa__bridge__pb2.StopIncrementRequest.SerializeToString,
+            response_deserializer=reforge__yaskawa__bridge__pb2.MotionResponse.FromString,
+            _registered_method=True,
+        )
 
 
 class YaskawaBridgeServicer:
@@ -262,6 +280,24 @@ class YaskawaBridgeServicer:
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
+    def StartIncrementMoveBuffer(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details("Method not implemented!")
+        raise NotImplementedError("Method not implemented!")
+
+    def SendIncrementMoveBuffer(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details("Method not implemented!")
+        raise NotImplementedError("Method not implemented!")
+
+    def StopIncrementMoveBuffer(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details("Method not implemented!")
+        raise NotImplementedError("Method not implemented!")
+
 
 def add_YaskawaBridgeServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -352,6 +388,21 @@ def add_YaskawaBridgeServicer_to_server(servicer, server):
         ),
         "StopIncrementMove": grpc.unary_unary_rpc_method_handler(
             servicer.StopIncrementMove,
+            request_deserializer=reforge__yaskawa__bridge__pb2.StopIncrementRequest.FromString,
+            response_serializer=reforge__yaskawa__bridge__pb2.MotionResponse.SerializeToString,
+        ),
+        "StartIncrementMoveBuffer": grpc.unary_unary_rpc_method_handler(
+            servicer.StartIncrementMoveBuffer,
+            request_deserializer=reforge__yaskawa__bridge__pb2.StartIncrementBufferRequest.FromString,
+            response_serializer=reforge__yaskawa__bridge__pb2.StartIncrementResponse.SerializeToString,
+        ),
+        "SendIncrementMoveBuffer": grpc.unary_unary_rpc_method_handler(
+            servicer.SendIncrementMoveBuffer,
+            request_deserializer=reforge__yaskawa__bridge__pb2.SendIncrementBufferRequest.FromString,
+            response_serializer=reforge__yaskawa__bridge__pb2.SendIncrementBufferResponse.SerializeToString,
+        ),
+        "StopIncrementMoveBuffer": grpc.unary_unary_rpc_method_handler(
+            servicer.StopIncrementMoveBuffer,
             request_deserializer=reforge__yaskawa__bridge__pb2.StopIncrementRequest.FromString,
             response_serializer=reforge__yaskawa__bridge__pb2.MotionResponse.SerializeToString,
         ),
@@ -898,6 +949,96 @@ class YaskawaBridge:
             request,
             target,
             "/reforge.yaskawa.bridge.v1.YaskawaBridge/StopIncrementMove",
+            reforge__yaskawa__bridge__pb2.StopIncrementRequest.SerializeToString,
+            reforge__yaskawa__bridge__pb2.MotionResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True,
+        )
+
+    @staticmethod
+    def StartIncrementMoveBuffer(
+        request,
+        target,
+        options=(),
+        channel_credentials=None,
+        call_credentials=None,
+        insecure=False,
+        compression=None,
+        wait_for_ready=None,
+        timeout=None,
+        metadata=None,
+    ):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            "/reforge.yaskawa.bridge.v1.YaskawaBridge/StartIncrementMoveBuffer",
+            reforge__yaskawa__bridge__pb2.StartIncrementBufferRequest.SerializeToString,
+            reforge__yaskawa__bridge__pb2.StartIncrementResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True,
+        )
+
+    @staticmethod
+    def SendIncrementMoveBuffer(
+        request,
+        target,
+        options=(),
+        channel_credentials=None,
+        call_credentials=None,
+        insecure=False,
+        compression=None,
+        wait_for_ready=None,
+        timeout=None,
+        metadata=None,
+    ):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            "/reforge.yaskawa.bridge.v1.YaskawaBridge/SendIncrementMoveBuffer",
+            reforge__yaskawa__bridge__pb2.SendIncrementBufferRequest.SerializeToString,
+            reforge__yaskawa__bridge__pb2.SendIncrementBufferResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True,
+        )
+
+    @staticmethod
+    def StopIncrementMoveBuffer(
+        request,
+        target,
+        options=(),
+        channel_credentials=None,
+        call_credentials=None,
+        insecure=False,
+        compression=None,
+        wait_for_ready=None,
+        timeout=None,
+        metadata=None,
+    ):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            "/reforge.yaskawa.bridge.v1.YaskawaBridge/StopIncrementMoveBuffer",
             reforge__yaskawa__bridge__pb2.StopIncrementRequest.SerializeToString,
             reforge__yaskawa__bridge__pb2.MotionResponse.FromString,
             options,

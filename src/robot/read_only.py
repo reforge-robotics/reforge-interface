@@ -194,6 +194,12 @@ class YaskawaReadOnlyClient:
         self._clock_anchor: tuple[int, float] | None = None
 
     @property
+    def rate_hz(self) -> float:
+        """Return the configured feedback monitor rate [Hz]."""
+
+        return self._rate_hz
+
+    @property
     def discovery(self) -> DiscoveryReport:
         """Return validated discovery data after connection.
 

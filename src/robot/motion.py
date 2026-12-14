@@ -4,10 +4,11 @@ The ACU SDK bindings remain behind an injected transport.  This module owns
 the Reforge-side safety boundary and uses the names and shapes of the supplied
 Robot Control Service contract: ``SendJointMotionTarget``/
 ``ReceiveTarget``, the empty-request motion controls, and
-``StartIncrementMove``/``SetIncrementMove``/``StopIncrementMove``.  The SDK
-does not expose a servo-state getter.  Live callers therefore provide an
-operator-controlled servo-power confirmation; no servo-power RPC is present
-in this boundary and no constructor changes controller state.
+``StartIncrementMove``/``SetIncrementMove``/``StopIncrementMove`` and the
+buffered ``StartIncrementMoveBuffer``/``SendIncrementMoveBuffer``/
+``StopIncrementMoveBuffer``.  The SDK does not expose a servo-state getter, no
+servo-power RPC is present in this boundary, and no constructor changes
+controller state.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import pairwise
 from typing import Any, Protocol
 
 from .contract import ControllerMode, DiscoveryReport, require_success
@@ -43,6 +45,16 @@ class MotionState(StrEnum):
     UNKNOWN = "unknown"
 
 
+BUFFER_CYCLE_PERIOD_S = 0.004
+BUFFER_MAX_POSITION_COUNT = 50
+BUFFER_NORMAL_TRIGGER = BUFFER_MAX_POSITION_COUNT - 1
+BUFFER_TIMING_ABSOLUTE_TOLERANCE_S = 1.0e-9
+BUFFER_SPEED_ABSOLUTE_TOLERANCE_RAD = 1.0e-9
+DEFAULT_BUFFER_SEND_TIMEOUT_S = 1.0
+DEFAULT_BUFFER_COMPLETION_MARGIN_S = BUFFER_MAX_POSITION_COUNT * BUFFER_CYCLE_PERIOD_S
+MAX_BUFFER_SEND_TIMEOUT_S = 4.0
+
+
 @dataclass(frozen=True, slots=True)
 class IncrementMoveRequest:
     """Describe one exact ``IncrementMoveGroupRequest`` angle command.
@@ -67,6 +79,92 @@ class IncrementMoveRequest:
         """Return the degree values that map to protobuf ``angle.pos``."""
 
         return self.angle_degrees
+
+
+@dataclass(frozen=True, slots=True)
+class IncrementMoveBufferChunk:
+    """Describe one bounded buffer request before a task number is assigned.
+
+    Args:
+        increments: Ordered single-group position increments in controller
+            degrees. The sequence contains at most 50 interpolation positions.
+        is_end_of_path: Whether this is the final chunk in the complete path.
+    """
+
+    increments: tuple[IncrementMoveRequest, ...]
+    is_end_of_path: bool
+
+
+@dataclass(frozen=True, slots=True)
+class IncrementMoveBufferStartResponse:
+    """Preserve the owned bridge evidence returned when a buffer task starts.
+
+    Args:
+        status: Raw numeric vendor status.
+        controller_timestamp: Raw controller timestamp.
+        task_no: Exact allocated buffer task number.
+    """
+
+    status: int
+    controller_timestamp: int
+    task_no: int
+
+
+@dataclass(frozen=True, slots=True)
+class IncrementMoveBufferSendResponse:
+    """Preserve raw evidence returned for one accepted buffer chunk.
+
+    Args:
+        status: Raw numeric vendor status.
+        controller_timestamp: Raw controller timestamp.
+        increment_ids: Controller identifiers for the submitted positions.
+        available_count: Remaining controller buffer capacity after admission.
+    """
+
+    status: int
+    controller_timestamp: int
+    increment_ids: tuple[int, ...]
+    available_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class IncrementMoveBufferStopResponse:
+    """Preserve the owned bridge evidence returned for exact-task cleanup.
+
+    Args:
+        status: Raw numeric vendor status.
+        controller_timestamp: Raw controller timestamp.
+    """
+
+    status: int
+    controller_timestamp: int
+
+
+@dataclass(frozen=True, slots=True)
+class BufferedChunkEvidence:
+    """Pair one submitted chunk with its successful controller response.
+
+    Args:
+        chunk: Exact ordered increments and end-of-path field submitted.
+        response: Raw status, timestamp, IDs, and available-count evidence.
+    """
+
+    chunk: IncrementMoveBufferChunk
+    response: IncrementMoveBufferSendResponse
+
+
+@dataclass(frozen=True, slots=True)
+class BufferedTrajectoryResult:
+    """Return scheduled command records and retained accepted-chunk evidence.
+
+    Args:
+        command_records: One scheduled wall-clock execution timestamp [s] and
+            absolute joint target [rad] for every input point.
+        accepted_chunks: Every chunk with an explicitly successful response.
+    """
+
+    command_records: tuple[tuple[float, list[float]], ...]
+    accepted_chunks: tuple[BufferedChunkEvidence, ...]
 
 
 class YaskawaMotionTransport(Protocol):
@@ -144,6 +242,31 @@ class YaskawaMotionTransport(Protocol):
 
         raise NotImplementedError
 
+    def start_increment_move_buffer(
+        self, *, control_group_bit: int, trigger: int
+    ) -> IncrementMoveBufferStartResponse:
+        """Start one buffered incremental task with a prefill trigger."""
+
+        raise NotImplementedError
+
+    def send_increment_move_buffer(
+        self,
+        *,
+        task_no: int,
+        timeout: int,
+        chunk: IncrementMoveBufferChunk,
+    ) -> IncrementMoveBufferSendResponse:
+        """Submit one ordered bounded chunk to the exact buffered task."""
+
+        raise NotImplementedError
+
+    def stop_increment_move_buffer(
+        self, *, task_no: int
+    ) -> IncrementMoveBufferStopResponse:
+        """Stop the exact buffered task identified by ``task_no``."""
+
+        raise NotImplementedError
+
 
 @dataclass(frozen=True, slots=True)
 class MotionPrerequisites:
@@ -204,6 +327,43 @@ def _raw_status(response: object) -> object:
     return _field(response, "status", default="<missing>")
 
 
+# Names follow the supplied ACU SDK v1.10.0 ``IncrementMoveBufferService``
+# response enums, lower-cased. Only the operations the bridge forwards are listed.
+_BUFFER_STATUS_LABELS: dict[str, dict[int, str]] = {
+    "StartIncrementMoveBuffer": {
+        0: "unspecified",
+        1: "success",
+        2: "unknown_error",
+        3: "group_does_not_exist",
+        4: "task_no_over",
+        5: "combo_group_lack",
+        6: "group_no_over",
+        7: "group_used",
+        8: "group_unmatched",
+        9: "ready_timeout",
+    },
+    "SendIncrementMoveBuffer": {
+        0: "unspecified",
+        1: "success",
+        2: "unknown_error",
+        3: "group_does_not_exist",
+        6: "task_no_over",
+        7: "group_does_not_ready",
+        16: "pos_type_outrange",
+        19: "timeout",
+        20: "called_before_ready",
+        21: "buffer_no_space_available",
+        22: "run_failed",
+    },
+    "StopIncrementMoveBuffer": {
+        0: "unspecified",
+        1: "success",
+        2: "unknown_error",
+        3: "task_no_over",
+    },
+}
+
+
 def _status_text(response: object, *, operation: str = "") -> str:
     """Normalize a vendor status into a readable lower-case label.
 
@@ -248,6 +408,11 @@ def _status_text(response: object, *, operation: str = "") -> str:
                 16: "servo_power_not_enabled",
                 23: "timeout",
             }.get(status, text)
+        elif operation in _BUFFER_STATUS_LABELS:
+            # Vendor motion_api.proto tables for the buffered RPCs. Status 16 is
+            # *not* a servo-off code here (SendIncrementMoveBuffer 16 is
+            # POS_TYPE_OUTRANGE), so no buffered status maps to a prerequisite.
+            text = _BUFFER_STATUS_LABELS[operation].get(status, text)
     return text
 
 
@@ -344,11 +509,12 @@ def _target_id(response: object) -> int:
     return value
 
 
-def _task_no(response: object) -> int:
-    """Extract the allocated ``StartIncrementMoveResponse.task_no``.
+def _task_no(response: object, operation: str = "StartIncrementMove") -> int:
+    """Extract an allocated incremental task number.
 
     Args:
         response: ``StartIncrementMoveResponse``-shaped object.
+        operation: Start operation used in an actionable error.
 
     Returns:
         Non-negative task number.
@@ -360,7 +526,7 @@ def _task_no(response: object) -> int:
     value = _field(response, "task_no", default=None)
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise YaskawaMotionError(
-            "Yaskawa StartIncrementMove succeeded without a valid task_no; "
+            f"Yaskawa {operation} succeeded without a valid task_no; "
             "no task_no was returned."
         )
     return value
@@ -438,6 +604,10 @@ class YaskawaMotionClient:
         max_motion_timeout_s: Upper bound for target receive/send waits [s].
         increment_timeout_s: ACU SetIncrementMove timeout [s]. Defaults to one
             configured incremental cycle.
+        buffer_send_timeout_s: Finite backpressure timeout for each buffered
+            chunk [s]. It remains below the bridge's minimum 5 s command lease.
+        buffer_completion_margin_s: Additional drain time after the final
+            scheduled 4 ms controller tick [s].
 
     Raises:
         ValueError: If timing configuration is invalid.
@@ -452,6 +622,8 @@ class YaskawaMotionClient:
         max_command_interval_s: float | None = None,
         max_motion_timeout_s: float = 30.0,
         increment_timeout_s: float | None = None,
+        buffer_send_timeout_s: float = DEFAULT_BUFFER_SEND_TIMEOUT_S,
+        buffer_completion_margin_s: float = DEFAULT_BUFFER_COMPLETION_MARGIN_S,
     ) -> None:
         """Configure an inert motion client around an existing state client."""
 
@@ -474,6 +646,21 @@ class YaskawaMotionClient:
         increment_timeout_ms = _timeout_milliseconds(
             increment_timeout, "increment_timeout_s"
         )
+        if (
+            not math.isfinite(buffer_send_timeout_s)
+            or buffer_send_timeout_s <= 0.0
+            or buffer_send_timeout_s > MAX_BUFFER_SEND_TIMEOUT_S
+        ):
+            raise ValueError(
+                "buffer_send_timeout_s must be finite and in (0, 4] seconds."
+            )
+        if (
+            not math.isfinite(buffer_completion_margin_s)
+            or buffer_completion_margin_s < 0.0
+        ):
+            raise ValueError(
+                "buffer_completion_margin_s must be finite and non-negative."
+            )
         self.state_client = state_client
         self._transport = transport
         self._cycle_period_s = float(cycle_period_s)
@@ -483,11 +670,22 @@ class YaskawaMotionClient:
             self._max_motion_timeout_s, "max_motion_timeout_s"
         )
         self._increment_timeout_ms = increment_timeout_ms
+        self._buffer_send_timeout_ms = _timeout_milliseconds(
+            buffer_send_timeout_s, "buffer_send_timeout_s"
+        )
+        self._buffer_completion_margin_s = float(buffer_completion_margin_s)
         self._increment_task_no: int | None = None
+        self._buffer_task_no: int | None = None
         self._last_target_rad: tuple[float, ...] | None = None
         self._last_command_monotonic_s: float | None = None
         self._active_motion = False
         self._active_target_id: int | None = None
+
+    @property
+    def cycle_period_s(self) -> float:
+        """Return the configured incremental command period [s]."""
+
+        return self._cycle_period_s
 
     @property
     def discovery(self) -> DiscoveryReport:
@@ -499,7 +697,7 @@ class YaskawaMotionClient:
     def session_active(self) -> bool:
         """Return whether an incremental task currently owns a handle."""
 
-        return self._increment_task_no is not None
+        return self._increment_task_no is not None or self._buffer_task_no is not None
 
     def _prerequisites(self) -> MotionPrerequisites:
         """Read Play mode and Remote control, failing closed.
@@ -694,6 +892,331 @@ class YaskawaMotionClient:
             _require_motion_success(response, "StopIncrementMove")
         finally:
             self._invalidate_increment_session()
+
+    def execute_buffered_trajectory(
+        self,
+        time_data: Sequence[float],
+        position_stream: Sequence[Sequence[float]],
+        *,
+        Ts: float = BUFFER_CYCLE_PERIOD_S,
+    ) -> BufferedTrajectoryResult:
+        """Validate and execute one complete 4 ms absolute joint trajectory.
+
+        Validation and absolute-to-increment conversion finish before the
+        buffered task starts. The first increment is relative to the fresh
+        feedback snapshot; every later increment is relative to the preceding
+        absolute target. Chunks are submitted immediately under the bridge's
+        finite backpressure timeout, and the exact allocated task is stopped
+        after the final scheduled controller tick or any failure.
+
+        Args:
+            time_data: Uniform controller execution timestamps [s], spaced by
+                exactly 0.004 s.
+            position_stream: Complete absolute joint target path [rad].
+            Ts: Declared sample period [s]. Only 0.004 s is supported.
+
+        Returns:
+            Scheduled wall-clock command records and accepted chunk evidence.
+
+        Raises:
+            ValueError: If timing, dimensions, or finite-value validation fails.
+            YaskawaMotionError: If limits, continuity, task ownership, response
+                evidence, backpressure, or cleanup is unsafe.
+        """
+
+        if self.session_active:
+            raise YaskawaMotionError(
+                "A Yaskawa incremental task is already active; stop it before "
+                "starting a buffered trajectory."
+            )
+        if self._active_motion:
+            raise YaskawaMotionError(
+                "A Yaskawa queued motion is active; stop it before starting a "
+                "buffered trajectory."
+            )
+        self._prerequisites()
+        initial_state = self._latest_fresh_state()
+        targets, chunks = self._prepare_buffered_trajectory(
+            time_data,
+            position_stream,
+            Ts=Ts,
+            initial_joints_rad=initial_state.joint_positions_rad,
+        )
+
+        trigger = min(BUFFER_NORMAL_TRIGGER, len(targets) - 1)
+        start_response = self._transport.start_increment_move_buffer(
+            control_group_bit=1 << self.discovery.group_no,
+            trigger=trigger,
+        )
+        _require_motion_success(start_response, "StartIncrementMoveBuffer")
+        task_no = _task_no(start_response, "StartIncrementMoveBuffer")
+        self._buffer_task_no = task_no
+
+        accepted: list[BufferedChunkEvidence] = []
+        seen_ids: set[int] = set()
+        available_count_upper_bound: int | None = None
+        schedule_start_monotonic_s = 0.0
+        execution_start_wall_s = 0.0
+        execution_start_monotonic_s = 0.0
+        primary_error: BaseException | None = None
+        try:
+            for chunk_index, chunk in enumerate(chunks):
+                if chunk_index == 0:
+                    # This is the earliest boundary at which crossing the
+                    # prefill trigger can begin controller consumption.
+                    execution_start_wall_s = time.time()
+                    schedule_start_monotonic_s = time.monotonic()
+                response = self._transport.send_increment_move_buffer(
+                    task_no=task_no,
+                    timeout=self._buffer_send_timeout_ms,
+                    chunk=chunk,
+                )
+                _require_motion_success(response, "SendIncrementMoveBuffer")
+                available_count_upper_bound = self._validate_buffer_response(
+                    response,
+                    position_count=len(chunk.increments),
+                    seen_ids=seen_ids,
+                    available_count_upper_bound=available_count_upper_bound,
+                )
+                response_monotonic_s = time.monotonic()
+                if chunk_index > 0:
+                    accepted_position_count = sum(
+                        len(item.chunk.increments) for item in accepted
+                    )
+                    producer_deadline_s = (
+                        schedule_start_monotonic_s
+                        + accepted_position_count * BUFFER_CYCLE_PERIOD_S
+                    )
+                    if response_monotonic_s >= producer_deadline_s:
+                        raise YaskawaMotionError(
+                            "Yaskawa buffered producer could not prove that the "
+                            "next chunk was admitted before the queued path could "
+                            "underrun."
+                        )
+                accepted.append(BufferedChunkEvidence(chunk=chunk, response=response))
+                if chunk_index == 0:
+                    # The successful first-send boundary is the latest observable
+                    # admission time. Using it for the final drain is fail-safe;
+                    # scheduled records retain the earlier call boundary until
+                    # controller qualification measures trigger crossing in the RPC.
+                    execution_start_monotonic_s = response_monotonic_s
+
+            completion_monotonic_s = (
+                execution_start_monotonic_s
+                + len(targets) * BUFFER_CYCLE_PERIOD_S
+                + self._buffer_completion_margin_s
+            )
+            while True:
+                remaining_s = completion_monotonic_s - time.monotonic()
+                if remaining_s <= 0.0:
+                    break
+                time.sleep(min(remaining_s, BUFFER_CYCLE_PERIOD_S))
+        except BaseException as exc:  # noqa: BLE001
+            primary_error = exc
+
+        cleanup_error: BaseException | None = None
+        try:
+            stop_response = self._transport.stop_increment_move_buffer(task_no=task_no)
+            _require_motion_success(stop_response, "StopIncrementMoveBuffer")
+        except BaseException as exc:  # noqa: BLE001
+            cleanup_error = exc
+        finally:
+            self._buffer_task_no = None
+
+        if primary_error is not None:
+            if cleanup_error is not None:
+                primary_error.add_note(
+                    "Exact buffered-task cleanup also failed: " + str(cleanup_error)
+                )
+            raise primary_error
+        if cleanup_error is not None:
+            raise cleanup_error
+
+        command_records = tuple(
+            (
+                execution_start_wall_s + index * BUFFER_CYCLE_PERIOD_S,
+                list(target),
+            )
+            for index, target in enumerate(targets)
+        )
+        return BufferedTrajectoryResult(
+            command_records=command_records,
+            accepted_chunks=tuple(accepted),
+        )
+
+    def _prepare_buffered_trajectory(
+        self,
+        time_data: Sequence[float],
+        position_stream: Sequence[Sequence[float]],
+        *,
+        Ts: float,
+        initial_joints_rad: Sequence[float],
+    ) -> tuple[tuple[tuple[float, ...], ...], tuple[IncrementMoveBufferChunk, ...]]:
+        """Validate a full path and convert it to contiguous degree increments.
+
+        Args:
+            time_data: Candidate execution timestamps [s].
+            position_stream: Candidate absolute joint targets [rad].
+            Ts: Declared controller sample period [s].
+            initial_joints_rad: Fresh pre-upload encoder positions [rad].
+
+        Returns:
+            Validated absolute targets and ordered chunks of at most 50 points.
+
+        Raises:
+            ValueError: If timing, stream shape, or numeric values are invalid.
+            YaskawaMotionError: If a position or per-cycle increment violates a
+                discovered controller limit.
+        """
+
+        if not math.isfinite(Ts) or not math.isclose(
+            Ts,
+            BUFFER_CYCLE_PERIOD_S,
+            rel_tol=0.0,
+            abs_tol=BUFFER_TIMING_ABSOLUTE_TOLERANCE_S,
+        ):
+            raise ValueError(
+                "Yaskawa buffered trajectories require Ts=0.004 s (250 Hz)."
+            )
+        if len(time_data) != len(position_stream):
+            raise ValueError("time_data and position_stream must have the same length.")
+        if len(time_data) == 0:
+            raise ValueError("time_data and position_stream must be non-empty.")
+        try:
+            times = tuple(float(value) for value in time_data)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("time_data must contain numeric values.") from exc
+        if not all(math.isfinite(value) for value in times):
+            raise ValueError("time_data must contain only finite values.")
+        for previous_s, current_s in pairwise(times):
+            if not math.isclose(
+                current_s - previous_s,
+                BUFFER_CYCLE_PERIOD_S,
+                rel_tol=0.0,
+                abs_tol=BUFFER_TIMING_ABSOLUTE_TOLERANCE_S,
+            ):
+                raise ValueError(
+                    "Yaskawa buffered trajectory timestamps must be uniformly "
+                    "spaced by exactly 0.004 s (250 Hz)."
+                )
+
+        initial = _finite_values(
+            initial_joints_rad,
+            self.discovery.axis_count,
+            "initial_joints_rad",
+        )
+        targets = tuple(
+            _finite_values(
+                sample,
+                self.discovery.axis_count,
+                f"position_stream[{index}]",
+            )
+            for index, sample in enumerate(position_stream)
+        )
+        increments: list[IncrementMoveRequest] = []
+        previous = initial
+        for sample_index, target in enumerate(targets):
+            for value, axis in zip(target, self.discovery.axis_specs):
+                if not axis.min_position_rad <= value <= axis.max_position_rad:
+                    raise YaskawaMotionError(
+                        "Yaskawa buffered joint target exceeds the discovered "
+                        f"position limits at sample {sample_index}."
+                    )
+            deltas = tuple(value - prior for value, prior in zip(target, previous))
+            for axis_index, (delta, axis) in enumerate(
+                zip(deltas, self.discovery.axis_specs)
+            ):
+                max_delta_rad = axis.max_speed_rad_s * BUFFER_CYCLE_PERIOD_S
+                if abs(delta) > max_delta_rad + BUFFER_SPEED_ABSOLUTE_TOLERANCE_RAD:
+                    boundary = "fresh feedback" if sample_index == 0 else "prior point"
+                    raise YaskawaMotionError(
+                        "Yaskawa buffered trajectory discontinuity from "
+                        f"{boundary} exceeds the 4 ms speed bound at sample "
+                        f"{sample_index}, axis {axis_index}."
+                    )
+            increments.append(
+                IncrementMoveRequest(
+                    group_no=self.discovery.group_no,
+                    tool_no=self.discovery.default_tool_no,
+                    angle_degrees=tuple(math.degrees(delta) for delta in deltas),
+                )
+            )
+            previous = target
+
+        chunks = tuple(
+            IncrementMoveBufferChunk(
+                increments=tuple(
+                    increments[offset : offset + BUFFER_MAX_POSITION_COUNT]
+                ),
+                is_end_of_path=(offset + BUFFER_MAX_POSITION_COUNT >= len(increments)),
+            )
+            for offset in range(0, len(increments), BUFFER_MAX_POSITION_COUNT)
+        )
+        return targets, chunks
+
+    @staticmethod
+    def _validate_buffer_response(
+        response: IncrementMoveBufferSendResponse,
+        *,
+        position_count: int,
+        seen_ids: set[int],
+        available_count_upper_bound: int | None,
+    ) -> int:
+        """Validate IDs and available-count evidence for one accepted chunk.
+
+        Args:
+            response: Typed raw controller response evidence.
+            position_count: Number of positions submitted in this request.
+            seen_ids: Mutable identifiers already accepted for this path.
+            available_count_upper_bound: Conservative count bound derived from
+                the first response, or ``None`` for that first response.
+
+        Returns:
+            A conservative upper bound for later available counts [positions].
+
+        Raises:
+            YaskawaMotionError: If IDs or capacity evidence is inconsistent.
+        """
+
+        ids = response.increment_ids
+        if len(ids) != position_count:
+            raise YaskawaMotionError(
+                "Yaskawa SendIncrementMoveBuffer returned an increment-ID count "
+                f"of {len(ids)} for {position_count} submitted positions."
+            )
+        if any(
+            isinstance(identifier, bool)
+            or not isinstance(identifier, int)
+            or identifier < 0
+            for identifier in ids
+        ):
+            raise YaskawaMotionError(
+                "Yaskawa SendIncrementMoveBuffer returned an invalid increment ID."
+            )
+        if len(set(ids)) != len(ids) or seen_ids.intersection(ids):
+            raise YaskawaMotionError(
+                "Yaskawa SendIncrementMoveBuffer returned duplicate increment IDs."
+            )
+        available_count = response.available_count
+        if (
+            isinstance(available_count, bool)
+            or not isinstance(available_count, int)
+            or available_count < 0
+        ):
+            raise YaskawaMotionError(
+                "Yaskawa SendIncrementMoveBuffer returned an invalid available count."
+            )
+        if available_count_upper_bound is None:
+            # Consumption can begin before the first response reaches the host,
+            # so this sum is an upper bound rather than a capacity measurement.
+            available_count_upper_bound = available_count + position_count
+        elif available_count > available_count_upper_bound:
+            raise YaskawaMotionError(
+                "Yaskawa SendIncrementMoveBuffer returned available-count evidence "
+                "greater than the conservative bound from the first chunk."
+            )
+        seen_ids.update(ids)
+        return available_count_upper_bound
 
     def close(self) -> None:
         """Stop active motion and release any incremental task."""
@@ -916,9 +1439,8 @@ class YaskawaMotionClient:
     ) -> dict[str, Any]:
         """Validate a queued command and return a no-publication report.
 
-        The report reads only mode/Remote state.  Servo readiness is explicitly
-        ``None`` when no operator confirmation callback exists because the ACU
-        SDK has no documented getter.
+        The report reads only mode/Remote state; the ACU SDK has no servo-state
+        getter.
 
         Args:
             target_joints_rad: Absolute target positions [rad].

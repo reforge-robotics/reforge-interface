@@ -5,7 +5,7 @@
   "managed_files": {
     ".github/workflows/validate.yml": {
       "mode": 420,
-      "sha256": "dec76b240569397898515afc8e5e898404aac28d62b1b48923745dbb931d1b53",
+      "sha256": "43d789d843f6dcb779c8896ddaec7f45baf5ceabca086eedc238ece6446cfca7",
       "sources": [
         {
           "sha256": "c4022c2a4832555627e4801b0fde6d7f2e8d1643d7d5c632b7e45650b5a1cc94"
@@ -77,7 +77,7 @@
     },
     "src/robot/Dockerfile": {
       "mode": 420,
-      "sha256": "c9e7d06acb7d635eae78eecc8dd8845730d2867115b17cae89fdbcabb822d303",
+      "sha256": "37cea87390e9dbf6fb66d68aac55d56abda6b8135baa189d7a90c4abaf8e4bec",
       "sources": [
         {
           "sha256": "9644d5094b09647483cb1160b5befb57cf56fd43bda79a05cff52bb0e2fdd020"
@@ -95,10 +95,10 @@
     },
     "src/robot/README.md": {
       "mode": 420,
-      "sha256": "cbfacc058b8357d9a1d74ad99da20a532ffa987e4b3baeb262f5c867a880db50",
+      "sha256": "6287aac9eae671a160e9a9381febcf07165bc8f15e17a043d3fa3d950a6b4c97",
       "sources": [
         {
-          "sha256": "cbfacc058b8357d9a1d74ad99da20a532ffa987e4b3baeb262f5c867a880db50"
+          "sha256": "6287aac9eae671a160e9a9381febcf07165bc8f15e17a043d3fa3d950a6b4c97"
         }
       ]
     },
@@ -392,10 +392,10 @@
     },
     "src/robot/grpc_transport.py": {
       "mode": 420,
-      "sha256": "0cf4b470dfe663639f279343b33c563670f3574d49709a53d3aa6c6a13c43406",
+      "sha256": "87902aef7c792472b2f2e0b140d383558eda3f2331a34a730d2b6985e1dd4507",
       "sources": [
         {
-          "sha256": "0cf4b470dfe663639f279343b33c563670f3574d49709a53d3aa6c6a13c43406"
+          "sha256": "87902aef7c792472b2f2e0b140d383558eda3f2331a34a730d2b6985e1dd4507"
         }
       ]
     },
@@ -410,10 +410,10 @@
     },
     "src/robot/motion.py": {
       "mode": 420,
-      "sha256": "fd20a8d7b822a1ba3122c6cf357bfb9199d1becca07a6c84c12c29d1144239f1",
+      "sha256": "f096d733065676c7759107c0442fb6669d7de7750bc41eba05c85c513bb08b0f",
       "sources": [
         {
-          "sha256": "fd20a8d7b822a1ba3122c6cf357bfb9199d1becca07a6c84c12c29d1144239f1"
+          "sha256": "f096d733065676c7759107c0442fb6669d7de7750bc41eba05c85c513bb08b0f"
         }
       ]
     },
@@ -428,10 +428,10 @@
     },
     "src/robot/read_only.py": {
       "mode": 420,
-      "sha256": "1d61635dcbcd55f73db6669b792f2069fc4aa3f99262b1d41fd2085d9752f9f6",
+      "sha256": "f583deb507e248ae3ac819d7aae0342e7d0888509cbc010bcd189a9686bb1c9e",
       "sources": [
         {
-          "sha256": "1d61635dcbcd55f73db6669b792f2069fc4aa3f99262b1d41fd2085d9752f9f6"
+          "sha256": "f583deb507e248ae3ac819d7aae0342e7d0888509cbc010bcd189a9686bb1c9e"
         }
       ]
     },
@@ -449,10 +449,10 @@
     },
     "src/robot/robot_interface.py": {
       "mode": 420,
-      "sha256": "e7ab3815cf90e33da8777f85fe2d09940565838136dfa6d5d874a1ca6aff1473",
+      "sha256": "d30e56beb7c7271d56f750ce463b776c25c9fabc646043ee29b8f453e0daaeb9",
       "sources": [
         {
-          "sha256": "e7ab3815cf90e33da8777f85fe2d09940565838136dfa6d5d874a1ca6aff1473"
+          "sha256": "d30e56beb7c7271d56f750ce463b776c25c9fabc646043ee29b8f453e0daaeb9"
         }
       ]
     },
@@ -1007,25 +1007,25 @@
     },
     "src/robot/vendor/reforge_yaskawa_bridge_pb2.py": {
       "mode": 420,
-      "sha256": "a1152fdbedafc354e8d09ba67088073d3e3f65331b7e855a9479249344c388aa",
+      "sha256": "87794731e3547c97b87c5e697b1eaab8183c2c0fde71580fc2254008de546050",
       "sources": [
         {
-          "sha256": "a1152fdbedafc354e8d09ba67088073d3e3f65331b7e855a9479249344c388aa"
+          "sha256": "87794731e3547c97b87c5e697b1eaab8183c2c0fde71580fc2254008de546050"
         }
       ]
     },
     "src/robot/vendor/reforge_yaskawa_bridge_pb2_grpc.py": {
       "mode": 420,
-      "sha256": "504ed12cf47a16ac1452f09f268dc85cdffd75fd9d7903f37b463103e467c128",
+      "sha256": "da2183667453b6af8d4b4e37d9cd3b4c5cd0077d6821681a110ea8ef2b15546f",
       "sources": [
         {
-          "sha256": "504ed12cf47a16ac1452f09f268dc85cdffd75fd9d7903f37b463103e467c128"
+          "sha256": "da2183667453b6af8d4b4e37d9cd3b4c5cd0077d6821681a110ea8ef2b15546f"
         }
       ]
     }
   },
   "mapping_revision": {
-    "sha256": "5f1ee41e90f1de93d319e6dc0b9c73211b98cb31160e92ff04ddac0e3da6f8e2"
+    "sha256": "4d182a48ecdcb91271dd8b3d1c14c1955fe0950d96023554bae61fad47dcc32b"
   },
   "ownership_origin": {
     "revision": "1c4652acd3a0ca3d39dfbac6a18a01050ba992d1",
@@ -1036,11 +1036,11 @@
   "repository": "reforge-robotics/reforge-interface",
   "schema_version": 1,
   "sdk_candidate": {
-    "filename": "reforge_core-3.1.0-cp311-cp311-manylinux_2_28_x86_64.whl",
-    "sha256": "7c4337240211a6ff446be9a8d48a2117ebc5f1003d032cf7342c639baf94dfb1",
-    "url": "https://files.pythonhosted.org/packages/ef/d7/33cba2238cd2736317306e8e3a0bda45b85eff3cb11fc6ac18f7e69f7927/reforge_core-3.1.0-cp311-cp311-manylinux_2_28_x86_64.whl"
+    "filename": "reforge_core-3.1.2-cp311-cp311-manylinux_2_28_x86_64.whl",
+    "sha256": "5ceb29f3860c70448971d6c12553796faed6f75ab6df63bffcb5b487eb2e55f0",
+    "url": "https://files.pythonhosted.org/packages/d2/ef/c28c7ab158429acb3105a268c322c1829c138b271357326b39d3bccb6b2f/reforge_core-3.1.2-cp311-cp311-manylinux_2_28_x86_64.whl"
   },
   "source_input_basis": "working_tree",
-  "source_revision": "0901762c2b5dfb24530415d220f85bf1dc6e1163",
+  "source_revision": "3da7bd8bbacc965f88eb92f4c5982c1a9e832e27",
   "target": "yaskawa_sdk"
 }

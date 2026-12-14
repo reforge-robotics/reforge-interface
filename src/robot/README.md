@@ -63,13 +63,16 @@ that directory's `PROVENANCE.md`.
 `1.00005e-6` seconds per controller timestamp tick on the qualification
 controller; the value below is the reviewed rounded setting for that system.
 Measure it again when the controller or RobotControlService changes. The
-feedback rate remains an explicit deployment choice; leave the command-rate
-override unset unless a separately qualified motion procedure specifies it:
+adapter's feedback and command rates default to the controller's 250 Hz, so
+no rate override is needed for calibration. `YASKAWA_FEEDBACK_RATE_HZ` and
+`YASKAWA_COMMAND_RATE_HZ`, if set, must equal 250: calibration construction and
+trajectory validation fail before motion for any other configured feedback or
+command rate. The read-only `app` and diagnostic commands keep their own 25 Hz
+defaults:
 
 ```bash
 export YASKAWA_CONTROLLER_TICK_PERIOD_S=1e-6
-export YASKAWA_FEEDBACK_RATE_HZ=25
-unset YASKAWA_COMMAND_RATE_HZ
+unset YASKAWA_FEEDBACK_RATE_HZ YASKAWA_COMMAND_RATE_HZ
 ```
 
 Live motion requires Play mode and Remote control, checked at each motion gate.
@@ -128,9 +131,9 @@ These commands assume an exported `yaskawa-sdk` checkout, where this runbook is
 multi-integration `reforge-core` checkout, whose launcher may intentionally
 select a different adapter.
 
-1. Verify the private `reforge-yaskawa-bridge-0.4.1.tar` archive. Its SHA-256
+1. Verify the private `reforge-yaskawa-bridge-0.4.2.tar` archive. Its SHA-256
    must be
-   `ef738eb289fe775525b60efa0747f206417823782b250087e7e6cb4334e0256c`.
+   `04248416bc92c44b6c7e65bbf0efd7876e0f47653fd6eef48199ab17fc5f3bf5`.
    Do not extract the archive.
 2. In ACU System Manager, import the archive as an ACU application. Confirm its
    metadata declares `forwarding_ports` as `55051:55051`, leave automatic
@@ -153,30 +156,34 @@ select a different adapter.
 
 5. Before calibration, have the operator verify the robot-specific joint
    mapping, limits, workspace clearance, tool/payload, Play mode, Remote state,
-   servo state, and stop procedure. Then set the feedback rate:
+   servo state, and stop procedure. The adapter's feedback and command rates
+   default to the controller's 250 Hz; leave `YASKAWA_FEEDBACK_RATE_HZ` and
+   `YASKAWA_COMMAND_RATE_HZ` unset for calibration.
 
-   ```bash
-   export YASKAWA_FEEDBACK_RATE_HZ=25
-   unset YASKAWA_COMMAND_RATE_HZ
-   ```
-
-6. Run the user-selected 200 Hz calibration procedure with the reachability
-   envelope used during the Yaskawa integration:
+6. Run calibration at the controller's exact 250 Hz buffered trajectory rate
+   with the reachability envelope used during the Yaskawa integration:
 
    ```bash
    python3 -m robot.run calibrate <controller-ip>:55051 \
-     --freq 200 --nv 1 --nr 1 \
+     --freq 250 --nv 1 --nr 1 \
      --min_radius_scale 0.8 --max_radius_scale 0.8
    ```
 
 The default IMU communication mode is `virtual`, which permits robot-motion and
 workflow qualification without a connected Muse device. It does not produce
 physical IMU measurements and does not establish a valid Shaper calibration.
-`--freq 200` is the requested calibration sample rate; it does not qualify or
-set a 200 Hz low-level command transport rate. The earlier hardware exchange
-reported `SetIncrementMove` latencies above a 200 Hz cycle period, so the
-operator must treat timing-guard activation as a stop condition and preserve
-the logs rather than disabling the guard.
+The Yaskawa adapter accepts only 250 Hz / 0.004 s complete trajectories. It
+converts absolute positions to controller increments, sends at most 50 points
+per request, and prefills the first 50 points (200 ms) before controller
+consumption begins. Velocity and acceleration arrays are validated but are not
+transmitted because the buffer consumes position increments only. A 125 Hz or
+200 Hz request fails before motion with an error stating that Yaskawa buffered
+trajectories require exactly 250 Hz (sample time 0.004 s); the adapter does not
+resample or execute slower points on the 250 Hz controller clock. The
+incremental (non-buffered) session remains available for single-target moves.
+Software tests do not qualify controller timing: operators must treat any
+bridge timing, lease, or buffer-underrun error as a stop condition and preserve
+the logs.
 
 ## Software verification
 

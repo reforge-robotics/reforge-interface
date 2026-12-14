@@ -16,7 +16,7 @@ from reforge_core.hw_interfaces.imu_recorder import ImuRecorder
 from reforge_core.calibration.paths import subsystem_path
 
 from .grpc_transport import YaskawaGrpcTransport
-from .motion import YaskawaMotionClient
+from .motion import BUFFER_CYCLE_PERIOD_S, YaskawaMotionClient
 from .read_only import YaskawaReadOnlyClient
 
 # ------NOTES-----
@@ -47,8 +47,9 @@ from .read_only import YaskawaReadOnlyClient
 INTEGRATION_ID = "yaskawa_sdk"
 BOT_ID = "yaskawa-nex7"
 URDF_PATH = "urdf/NEX07C00/NEX07C00.urdf"
-ROBOT_MAX_FREQ = 250  # ACU monitor request ceiling [Hz], not a proven stable rate.
-DEFAULT_FEEDBACK_RATE_HZ = 25.0
+SUPPORTED_TRAJECTORY_FREQUENCY_HZ = 250.0
+ROBOT_MAX_FREQ = 250  # ACU monitor request ceiling and exact trajectory rate [Hz].
+DEFAULT_FEEDBACK_RATE_HZ = 250.0
 DEFAULT_QUEUED_MOVE_SPEED_PERCENT = 10.0
 DEFAULT_QUEUED_ACCELERATION_PERCENT = 20.0
 IK_POSITION_TOLERANCE_M = 1.0e-3
@@ -95,6 +96,37 @@ USE_REFORGE_IMU = True
 DEFAULT_IMU_COMM_MODE: Literal["ble", "usb", "virtual"] = "virtual"
 DEFAULT_IMU_RECORD_MODE: Literal["streaming", "logging"] = "streaming"
 DEFAULT_IMU_RECORD_FREQUENCY_HZ = ROBOT_MAX_FREQ
+
+
+def _require_calibration_rates(feedback_rate_hz: float, command_rate_hz: float) -> None:
+    """Require feedback and command rates compatible with the 250 Hz controller.
+
+    Calibration streams a 4 ms buffered trajectory and records feedback against
+    it, so a configured monitor or command rate other than the controller's
+    250 Hz would let a 0.004 s trajectory run with mismatched feedback. This
+    checks configuration only; it is not a controller timing guard.
+
+    Args:
+        feedback_rate_hz: Configured feedback monitor rate [Hz].
+        command_rate_hz: Configured incremental command rate [Hz].
+
+    Raises:
+        ValueError: If either rate is not 250 Hz.
+    """
+
+    for label, rate_hz in (
+        ("feedback", feedback_rate_hz),
+        ("command", command_rate_hz),
+    ):
+        if not np.isclose(
+            rate_hz, SUPPORTED_TRAJECTORY_FREQUENCY_HZ, rtol=0.0, atol=1.0e-9
+        ):
+            raise ValueError(
+                f"Yaskawa calibration requires a {SUPPORTED_TRAJECTORY_FREQUENCY_HZ:g} "
+                f"Hz {label} rate; configured {rate_hz:g} Hz. Unset "
+                "YASKAWA_FEEDBACK_RATE_HZ and YASKAWA_COMMAND_RATE_HZ or set them "
+                f"to {SUPPORTED_TRAJECTORY_FREQUENCY_HZ:g}."
+            )
 
 
 def _positive_environment_float(name: str, default: float) -> float:
@@ -286,6 +318,7 @@ class RobotInterface(ArmClient):
                 controller_tick_period_s = _optional_positive_environment_float(
                     "YASKAWA_CONTROLLER_TICK_PERIOD_S"
                 )
+                _require_calibration_rates(feedback_rate_hz, command_rate_hz)
                 transport = YaskawaGrpcTransport(robot_ip)
                 read_only_client = YaskawaReadOnlyClient(
                     transport,
@@ -694,6 +727,36 @@ class RobotInterface(ArmClient):
     # {~.~} END OF REQUIRED METHODS
 
     # {~.~} OPTIONAL OVERRIDES
+    def validate_trajectory_sample_time(self, sample_time_s: float) -> None:
+        """Require the controller's exact 4 ms buffered trajectory period.
+
+        Args:
+            sample_time_s: Declared trajectory sample period [s].
+
+        Raises:
+            ValueError: If the period is not finite and exactly 0.004 s, or an
+                injected motion client is configured for a feedback or command
+                rate other than 250 Hz.
+        """
+
+        motion_client = getattr(self, "_motion_client", None)
+        if isinstance(motion_client, YaskawaMotionClient):
+            _require_calibration_rates(
+                motion_client.state_client.rate_hz,
+                1.0 / motion_client.cycle_period_s,
+            )
+        if not np.isfinite(sample_time_s) or not np.isclose(
+            sample_time_s,
+            BUFFER_CYCLE_PERIOD_S,
+            rtol=0.0,
+            atol=1.0e-12,
+        ):
+            raise ValueError(
+                "Yaskawa buffered trajectories require exactly 250 Hz "
+                f"(sample time {BUFFER_CYCLE_PERIOD_S:.3f} s); "
+                f"received {sample_time_s!r} s."
+            )
+
     def command_joint_trajectory(
         self,
         time_data: Sequence[float],
@@ -702,13 +765,12 @@ class RobotInterface(ArmClient):
         acceleration_stream: Sequence[Sequence[float]] | None = None,
         Ts: float = 1.0 / ROBOT_MAX_FREQ,
     ) -> list[tuple[float, list[float]]]:
-        """Send one complete joint trajectory and return command timestamps.
+        """Send one complete trajectory through the 4 ms controller buffer.
 
-        *OVERRIDE* this method when the robot SDK supports a native trajectory
-        upload/stream API, requires velocity or acceleration feedforward, or
-        needs controller-specific readiness checks before publishing a full
-        trajectory. The default implementation delegates to `ArmClient`, which
-        streams each sample through `command_servo_j()` at the requested timing.
+        Velocity and acceleration streams are validated against the complete
+        position path but are not transmitted: the Yaskawa buffer consumes
+        position increments only. The returned timestamps represent scheduled
+        controller consumption, not host upload times.
 
         Args:
             time_data: Command timestamps [s].
@@ -718,25 +780,72 @@ class RobotInterface(ArmClient):
             Ts: Sampling time [s].
 
         Returns:
-            `list[tuple[float, list[float]]]` host publish timestamps [s] and
-            joint position commands [rad].
+            Scheduled controller timestamps [s] and joint targets [rad].
+
+        Raises:
+            NotImplementedError: If no explicit motion client was injected.
+            ValueError: If timing, dimensions, or values are invalid.
         """
-        # {~.~} OPTIONAL: Only override this method if the robot SDK has a
-        # native trajectory upload/stream API or requires special handling for
-        # velocity/acceleration feedforward. Otherwise, the default
-        # implementation in `ArmClient` will stream each sample using
-        # `command_servo_j()` at the specified timing.
-        motion_client = getattr(self, "_motion_client", None)
-        try:
-            return super().command_joint_trajectory(
-                time_data=time_data,
-                position_stream=position_stream,
-                velocity_stream=velocity_stream,
-                acceleration_stream=acceleration_stream,
-                Ts=Ts,
+
+        self.validate_trajectory_sample_time(Ts)
+        sample_count = len(time_data)
+        if sample_count == 0:
+            raise ValueError("Yaskawa buffered trajectories must be non-empty.")
+        if len(position_stream) != sample_count:
+            raise ValueError("time_data and position_stream must have the same length.")
+        time_array = np.asarray(time_data, dtype=float)
+        position_array = np.asarray(position_stream, dtype=float)
+        expected_shape = (sample_count, int(self.num_joints))
+        if time_array.shape != (sample_count,) or not np.all(np.isfinite(time_array)):
+            raise ValueError("time_data must be a finite one-dimensional stream.")
+        if position_array.shape != expected_shape or not np.all(
+            np.isfinite(position_array)
+        ):
+            raise ValueError(
+                "position_stream must be finite and shaped "
+                f"{expected_shape}; got {position_array.shape}."
             )
-        finally:
-            if isinstance(motion_client, YaskawaMotionClient):
-                motion_client.stop_servo_session()
+        if sample_count > 1 and not np.allclose(
+            np.diff(time_array),
+            BUFFER_CYCLE_PERIOD_S,
+            rtol=0.0,
+            atol=1.0e-12,
+        ):
+            raise ValueError(
+                "Yaskawa buffered trajectory timestamps must be uniformly "
+                "spaced by 0.004 s."
+            )
+        for field_name, stream in (
+            ("velocity_stream", velocity_stream),
+            ("acceleration_stream", acceleration_stream),
+        ):
+            if stream is None:
+                continue
+            stream_array = np.asarray(stream, dtype=float)
+            if stream_array.shape != expected_shape or not np.all(
+                np.isfinite(stream_array)
+            ):
+                raise ValueError(
+                    f"{field_name} must be finite and shaped {expected_shape}; "
+                    f"got {stream_array.shape}."
+                )
+
+        motion_client = getattr(self, "_motion_client", None)
+        if not isinstance(motion_client, YaskawaMotionClient):
+            raise NotImplementedError(
+                "Yaskawa motion is disabled unless an explicit Phase 4 motion "
+                "client is injected."
+            )
+
+        # The shared recording lifecycle enters the legacy servo session before
+        # dispatching this hook. Release it only after all adapter-level input
+        # validation so the buffered and unbuffered controller tasks cannot overlap.
+        motion_client.stop_servo_session()
+        result = motion_client.execute_buffered_trajectory(
+            time_data=time_data,
+            position_stream=position_stream,
+            Ts=Ts,
+        )
+        return list(result.command_records)
 
     # {~.~} END OF OPTIONAL OVERRIDES

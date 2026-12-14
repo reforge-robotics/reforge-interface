@@ -12,7 +12,13 @@ from typing import Any
 
 import grpc
 
-from .motion import IncrementMoveRequest
+from .motion import (
+    IncrementMoveBufferChunk,
+    IncrementMoveBufferSendResponse,
+    IncrementMoveBufferStartResponse,
+    IncrementMoveBufferStopResponse,
+    IncrementMoveRequest,
+)
 from .read_only import FeedbackResponses
 from .vendor import reforge_yaskawa_bridge_pb2 as bridge_pb2
 from .vendor import reforge_yaskawa_bridge_pb2_grpc as bridge_pb2_grpc
@@ -492,3 +498,98 @@ class YaskawaGrpcTransport:
             task_no=task_no, session_token=self._session()
         )
         return self._motion_call("StopIncrementMove", request, self._connect_timeout_s)
+
+    def start_increment_move_buffer(
+        self, *, control_group_bit: int, trigger: int
+    ) -> IncrementMoveBufferStartResponse:
+        """Acquire one buffered incremental task through the owned stub.
+
+        Args:
+            control_group_bit: Exclusive controller-group bit mask.
+            trigger: Queued-position threshold crossed before execution begins.
+
+        Returns:
+            Typed raw start status, controller timestamp, and task number.
+        """
+
+        request = bridge_pb2.StartIncrementBufferRequest(
+            control_group_bit=control_group_bit,
+            trigger=trigger,
+            session_token=self._session(),
+        )
+        response = self._motion_call(
+            "StartIncrementMoveBuffer", request, self._connect_timeout_s
+        )
+        return IncrementMoveBufferStartResponse(
+            status=int(response.status),
+            controller_timestamp=int(response.controller_timestamp),
+            task_no=int(response.task_no),
+        )
+
+    def send_increment_move_buffer(
+        self,
+        *,
+        task_no: int,
+        timeout: int,
+        chunk: IncrementMoveBufferChunk,
+    ) -> IncrementMoveBufferSendResponse:
+        """Submit one bounded single-group chunk through the owned stub.
+
+        Args:
+            task_no: Exact task number allocated by buffer start.
+            timeout: Finite controller backpressure timeout [ms].
+            chunk: Ordered increments and final end-of-path marker.
+
+        Returns:
+            Typed raw status, timestamp, IDs, and remaining-capacity evidence.
+        """
+
+        request = bridge_pb2.SendIncrementBufferRequest(
+            task_no=task_no,
+            timeout_ms=timeout,
+            group_count=1,
+            position_count=len(chunk.increments),
+            is_end_of_path=chunk.is_end_of_path,
+            increments=[
+                bridge_pb2.BufferedIncrementRequest(
+                    group_no=increment.group_no,
+                    tool_no=increment.tool_no,
+                    increment_degrees=increment.angle_degrees,
+                )
+                for increment in chunk.increments
+            ],
+            session_token=self._session(),
+        )
+        response = self._motion_call(
+            "SendIncrementMoveBuffer", request, timeout / 1000.0 + 2.0
+        )
+        return IncrementMoveBufferSendResponse(
+            status=int(response.status),
+            controller_timestamp=int(response.controller_timestamp),
+            increment_ids=tuple(int(value) for value in response.increment_ids),
+            available_count=int(response.available_count),
+        )
+
+    def stop_increment_move_buffer(
+        self, *, task_no: int
+    ) -> IncrementMoveBufferStopResponse:
+        """Stop the exact buffered task through the owned stub.
+
+        Args:
+            task_no: Exact task number allocated by buffer start.
+
+        Returns:
+            Typed raw cleanup status and controller timestamp.
+        """
+
+        request = bridge_pb2.StopIncrementRequest(
+            task_no=task_no,
+            session_token=self._session(),
+        )
+        response = self._motion_call(
+            "StopIncrementMoveBuffer", request, self._connect_timeout_s
+        )
+        return IncrementMoveBufferStopResponse(
+            status=int(response.status),
+            controller_timestamp=int(response.controller_timestamp),
+        )
