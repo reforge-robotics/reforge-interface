@@ -5,7 +5,7 @@
   "managed_files": {
     ".github/workflows/validate.yml": {
       "mode": 420,
-      "sha256": "b330f4dbf9c3bbe56d5d221f1b5951055b51a48b1dc017be048d961e75e48b50",
+      "sha256": "ac81dcc32cacc5df7e877dd12245a1b30baa1238df2eedf56d4bdf704c31b7bb",
       "sources": [
         {
           "sha256": "c4022c2a4832555627e4801b0fde6d7f2e8d1643d7d5c632b7e45650b5a1cc94"
@@ -77,7 +77,7 @@
     },
     "src/robot/Dockerfile": {
       "mode": 420,
-      "sha256": "470bfc11d7c359dde1cf9eea5c5e5107f4c7afc09b9a472e2868f7aab437192f",
+      "sha256": "9956a4c79d3cfd06c4afe77671bea77d95185b216203c14f6875d265e0782989",
       "sources": [
         {
           "sha256": "9644d5094b09647483cb1160b5befb57cf56fd43bda79a05cff52bb0e2fdd020"
@@ -584,7 +584,7 @@
     }
   },
   "mapping_revision": {
-    "sha256": "5f1ee41e90f1de93d319e6dc0b9c73211b98cb31160e92ff04ddac0e3da6f8e2"
+    "sha256": "4d182a48ecdcb91271dd8b3d1c14c1955fe0950d96023554bae61fad47dcc32b"
   },
   "ownership_origin": {
     "revision": "5c0185169ea1a496be91e8adf38f69da08577f53",
@@ -595,11 +595,11 @@
   "repository": "reforge-robotics/reforge-interface",
   "schema_version": 1,
   "sdk_candidate": {
-    "filename": "reforge_core-3.1.0-cp311-cp311-manylinux_2_28_x86_64.whl",
-    "sha256": "7c4337240211a6ff446be9a8d48a2117ebc5f1003d032cf7342c639baf94dfb1",
-    "url": "https://files.pythonhosted.org/packages/ef/d7/33cba2238cd2736317306e8e3a0bda45b85eff3cb11fc6ac18f7e69f7927/reforge_core-3.1.0-cp311-cp311-manylinux_2_28_x86_64.whl"
+    "filename": "reforge_core-3.1.2-cp311-cp311-manylinux_2_28_x86_64.whl",
+    "sha256": "5ceb29f3860c70448971d6c12553796faed6f75ab6df63bffcb5b487eb2e55f0",
+    "url": "https://files.pythonhosted.org/packages/d2/ef/c28c7ab158429acb3105a268c322c1829c138b271357326b39d3bccb6b2f/reforge_core-3.1.2-cp311-cp311-manylinux_2_28_x86_64.whl"
   },
   "source_input_basis": "working_tree",
-  "source_revision": "0901762c2b5dfb24530415d220f85bf1dc6e1163",
+  "source_revision": "3da7bd8bbacc965f88eb92f4c5982c1a9e832e27",
   "target": "standard_bots_sdk"
 }
