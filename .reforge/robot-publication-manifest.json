@@ -383,10 +383,10 @@
     },
     "src/robot/local_app.py": {
       "mode": 420,
-      "sha256": "bc38a424713307d2c82bc013e14bbe7c05ec6adb4d04f6dbe96ccda17e33d894",
+      "sha256": "e7d65513a039250bb18a77415a05aeaf01c358bbabb248d7d32a05c724f82b2f",
       "sources": [
         {
-          "sha256": "bc38a424713307d2c82bc013e14bbe7c05ec6adb4d04f6dbe96ccda17e33d894"
+          "sha256": "e7d65513a039250bb18a77415a05aeaf01c358bbabb248d7d32a05c724f82b2f"
         }
       ]
     },
@@ -600,6 +600,6 @@
     "url": "https://files.pythonhosted.org/packages/d2/ef/c28c7ab158429acb3105a268c322c1829c138b271357326b39d3bccb6b2f/reforge_core-3.1.2-cp311-cp311-manylinux_2_28_x86_64.whl"
   },
   "source_input_basis": "working_tree",
-  "source_revision": "3da7bd8bbacc965f88eb92f4c5982c1a9e832e27",
+  "source_revision": "ce4017f7236f767be5bf8a85a67d8c51d3700e80",
   "target": "ufactory_xarm"
 }
