@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
 
+from reforge_core.app.browser import resolve_advertise_host
 from reforge_core.app.local_calibration import run_local_app
 from reforge_core.app.settings import LocalAppSettings
 from reforge_core.calibration.credentials import (
@@ -92,11 +93,24 @@ def main(
         type=Path,
         help="Sparse local settings TOML (default: per-integration user config)",
     )
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="numeric bind address; non-loopback requires --advertise-host",
+    )
+    parser.add_argument(
+        "--advertise-host",
+        default=None,
+        help="address browsers use to reach the app (IP or hostname)",
+    )
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--viser-port", type=int, default=8080)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args(argv)
+    try:
+        resolve_advertise_host(args.host, args.advertise_host)
+    except ValueError as error:
+        parser.error(str(error))
 
     if (canonical_module is None) != (integration_id is None):
         raise ValueError(
@@ -174,6 +188,7 @@ def main(
             connect_workflow_name="connect_test",
             settings_controller=settings_controller,
             host=args.host,
+            advertise_host=args.advertise_host,
             port=args.port,
             viser_port=args.viser_port,
             preview_label=(
