@@ -1447,7 +1447,8 @@ class RobotInterface(ArmClient):
 
         The SDK does not expose an impedance-config read method. This uses
         ``AxolArm._arm_config``, the effective gains consumed by
-        ``motion_control()``, and is pinned to almond-axol 0.2.47. Axol has no
+        ``motion_control()``. The integration requires almond-axol>=0.2.47.
+        Axol has no
         integral-gain control, so the returned I array is all NaN.
 
         Returns:

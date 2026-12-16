@@ -1,4 +1,4 @@
-almond-axol[sim]==0.2.47
+almond-axol[sim]>=0.2.47
 mcap-protobuf-support<0.6,>=0.5
 numpy<3,>=2
 pydantic
