@@ -106,6 +106,14 @@ def main(
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--viser-port", type=int, default=8080)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument(
+        "--capture-only",
+        action="store_true",
+        help=(
+            "record Joint Tracker or Shaper data for download; no Cloud key, "
+            "Cloud access, identification, or MPC"
+        ),
+    )
     args = parser.parse_args(argv)
     try:
         resolve_advertise_host(args.host, args.advertise_host)
@@ -117,10 +125,12 @@ def main(
             "Public app composition requires both module and integration_id."
         )
 
-    try:
-        api_token = resolve_reforge_api_key()
-    except CalibrationCredentialError as error:
-        parser.error(str(error))
+    api_token: str | None = None
+    if not args.capture_only:
+        try:
+            api_token = resolve_reforge_api_key()
+        except CalibrationCredentialError as error:
+            parser.error(str(error))
 
     if canonical_module is None:
         from robot.app_selector import (
@@ -131,6 +141,7 @@ def main(
         provider = SelectorCalibrationProvider(
             api_token=api_token,
             sdk_token=os.environ.get("REFORGE_SDK_TOKEN"),
+            capture_only=args.capture_only,
         )
         selected_id, selected_module, settings_store = create_selector_app_settings(
             args.settings or _default_settings_path(provider.integration_id),
@@ -153,6 +164,7 @@ def main(
             resource_package="robot",
             api_token=api_token,
             sdk_token=os.environ.get("REFORGE_SDK_TOKEN"),
+            capture_only=args.capture_only,
         )
 
     initial_values: dict[str, object] = {
@@ -184,7 +196,11 @@ def main(
             workflow_name=workflow,
             handlers={},
             handler_factory=provider.handlers,
-            workflow_options=_WORKFLOWS,
+            workflow_options=(
+                tuple(w for w in _WORKFLOWS if w in ("joint_tracker", "shaper"))
+                if args.capture_only
+                else _WORKFLOWS
+            ),
             connect_workflow_name="connect_test",
             settings_controller=settings_controller,
             host=args.host,
