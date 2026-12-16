@@ -150,6 +150,54 @@ def _positive_environment_float(name: str, default: float) -> float:
     return value
 
 
+def connect_test_prerequisite_issues() -> tuple[str, ...]:
+    """Return unmet deployment prerequisites for Connect Test.
+
+    Connect Test reads one joint sample, which includes velocity, so it needs the
+    measured controller tick period. Nothing is guessed.
+
+    Returns:
+        Operator-facing reasons, empty when Connect Test may be offered.
+    """
+
+    try:
+        tick_period_s = _optional_positive_environment_float(
+            "YASKAWA_CONTROLLER_TICK_PERIOD_S"
+        )
+    except ValueError:
+        return (
+            "The controller tick period is invalid; set "
+            "YASKAWA_CONTROLLER_TICK_PERIOD_S to a measured positive value in seconds.",
+        )
+    if tick_period_s is None:
+        return (
+            "The controller tick period is not configured; set "
+            "YASKAWA_CONTROLLER_TICK_PERIOD_S to a measured positive value "
+            "in seconds.",
+        )
+    return ()
+
+
+def calibration_prerequisite_issues() -> tuple[str, ...]:
+    """Return unmet deployment prerequisites for motion calibration workflows.
+
+    These are the Connect Test prerequisites plus an approved calibration start
+    pose. Nothing is guessed: values must come from measured or domain-approved
+    data.
+
+    Returns:
+        Operator-facing reasons, empty when calibration may be offered.
+    """
+
+    issues = list(connect_test_prerequisite_issues())
+    if FULL_STRETCH_POSE_OVERRIDE is None and tuple(FULL_STRETCH_XYZ) == (0.0,) * 3:
+        issues.append(
+            "The calibration start pose is an unapproved placeholder; an approved "
+            "NEX7 start pose must be configured before calibration."
+        )
+    return tuple(issues)
+
+
 def _optional_positive_environment_float(name: str) -> float | None:
     """Read an optional finite positive floating-point deployment setting.
 
@@ -198,6 +246,8 @@ class RobotInterface(ArmClient):
 
     subsystem_id: str | None = subsystem_id
     subsystem_id_values: tuple[str, ...] | None = subsystem_id_values
+    # Checked by capture-only runs after connecting and before any motion.
+    calibration_prerequisite_issues = staticmethod(calibration_prerequisite_issues)
 
     def __init__(
         self,

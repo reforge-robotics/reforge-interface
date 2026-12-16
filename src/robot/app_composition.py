@@ -47,10 +47,13 @@ from reforge_core.calibration.base_joint_planning import BaseJointLimit
 from reforge_core.calibration.credentials import resolve_reforge_api_key
 from reforge_core.calibration.pd_tuner_result import (
     PD_GAINS_SAVED,
+    PDTunerOutcome,
     PD_TUNER_NO_BETTER_GAINS_MESSAGE,
 )
+from reforge_core.app.run_export import RunExportError, validate_export
 from reforge_core.calibration.runner import (
     CalibrationRequest,
+    CalibrationRunError,
     pd_tuner_capture_unavailable_reason,
     run_calibration,
 )
@@ -235,6 +238,41 @@ def _close_canonical_session(
     cleanup.close()
 
 
+_CAPTURE_ONLY_WORKFLOWS = frozenset({"joint_tracker", "shaper"})
+
+
+def _capture_only_action_settings(
+    workflow: SysIdType, calibration_values: Mapping[str, object]
+) -> dict[str, object]:
+    """Force data-only settings and refuse any Cloud, MPC or test-mode request.
+
+    The browser may send arbitrary calibration values, so this is the backend
+    guard that keeps an offline capture deployment from reaching Cloud code.
+    """
+    if workflow not in {SysIdType.JOINT_TRACKER, SysIdType.SHAPER}:
+        raise ValueError("Capture-only mode supports only Joint Tracker and Shaper.")
+    if any(
+        calibration_values.get(key)
+        for key in (
+            "identify_cloud_action",
+            "fine_tune_cloud_action",
+            "should_use_joint_tracker_mpc",
+            "test_mode",
+        )
+    ):
+        raise ValueError(
+            "Capture-only mode does not support Cloud identification, "
+            "fine-tuning, MPC, or test mode."
+        )
+    return {
+        "identify_cloud_action": False,
+        "fine_tune_cloud_action": False,
+        "should_use_joint_tracker_mpc": False,
+        "test_mode": False,
+        "capture_only": True,
+    }
+
+
 def _workflow_action_settings(
     workflow: SysIdType, calibration_values: Mapping[str, object]
 ) -> dict[str, object]:
@@ -280,6 +318,8 @@ _REQUEST_FIELDS = frozenset(field.name for field in fields(CalibrationRequest)) 
     "sysid_type",
     "robot_id",
     "pd_tuner_gains",
+    # Only the launcher-selected provider mode may set this; never the browser.
+    "capture_only",
 }
 _COMMON_SETTING_KEYS = frozenset(
     {
@@ -869,7 +909,7 @@ def _delegate_calibration_cloud_action(
             progress_callback=context.report_status,
             cancellation_callback=context.raise_if_cancelled,
         )
-        if gains_artifact is None:
+        if gains_artifact is PDTunerOutcome.NO_BETTER_GAINS:
             return None
         saved_json = run_helpers.save_pd_tuner_result(
             api_manager, data_folder, gains_artifact
@@ -1193,6 +1233,9 @@ class CanonicalCalibrationProvider(ArmClientProvider):
         sdk_token: Host-held integration credential, never serialized for review.
         trossen_profile_loader: Optional lazy profile parser for Trossen targets.
         trossen_driver_factory: Optional lazy Trossen driver constructor.
+        capture_only: Offline capture deployment: refuses a supplied Cloud
+            credential (it is never stored), never resolves one, offers only Joint Tracker and Shaper, and forces every
+            run to record data only.
     """
 
     def __init__(
@@ -1206,6 +1249,7 @@ class CanonicalCalibrationProvider(ArmClientProvider):
         trossen_profile_loader: Callable[[Path], Any] | None = None,
         trossen_provider_factory: Callable[..., Any] | None = None,
         trossen_driver_factory: Callable[[], Any] | None = None,
+        capture_only: bool = False,
     ) -> None:
         """Bind one selected module and credentials without opening clients."""
         if not integration_id or not resource_package:
@@ -1215,11 +1259,15 @@ class CanonicalCalibrationProvider(ArmClientProvider):
         self._module = module
         self._integration_id = integration_id
         self._resource_package = resource_package
+        if capture_only and api_token is not None:
+            # Never hold a Cloud credential in a deployment that has no Cloud.
+            raise ValueError("Capture-only mode must not be given a Cloud key.")
         self._api_token = api_token
         self._sdk_token = sdk_token
         self._trossen_profile_loader = trossen_profile_loader
         self._trossen_provider_factory = trossen_provider_factory
         self._trossen_driver_factory = trossen_driver_factory
+        self._capture_only = capture_only
         self._canonical_preview_context: Any | None = None
         self._canonical_preview_path: str | None = None
         self._contexts: dict[str, dict[str, object]] = {}
@@ -1251,6 +1299,14 @@ class CanonicalCalibrationProvider(ArmClientProvider):
                 f"{package_name}.app_provider"
             ).TrossenAppProvider
         return profile_loader, provider_factory
+
+    def _action_settings(
+        self, workflow: SysIdType, calibration_values: Mapping[str, object]
+    ) -> dict[str, object]:
+        """Select Cloud-capable or data-only action settings for this deployment."""
+        if self._capture_only:
+            return _capture_only_action_settings(workflow, calibration_values)
+        return _workflow_action_settings(workflow, calibration_values)
 
     def close_resources(self) -> None:
         """Release provider-owned preview resource leases after the app stops."""
@@ -1318,10 +1374,10 @@ class CanonicalCalibrationProvider(ArmClientProvider):
         if not isinstance(robot_ip, str):
             raise TypeError("robot_ip must be a string.")
         robot_ip = robot_ip.strip()
-        effective_api_token = self._api_token
+        effective_api_token = None if self._capture_only else self._api_token
         api_token_ready = bool(effective_api_token and effective_api_token.strip())
         try:
-            if not api_token_ready:
+            if not api_token_ready and not self._capture_only:
                 effective_api_token = resolve_reforge_api_key(stdin_is_tty=False)
                 api_token_ready = True
         except ValueError:
@@ -1349,6 +1405,16 @@ class CanonicalCalibrationProvider(ArmClientProvider):
         if not isinstance(workflow_name, str) or workflow_name not in _WORKFLOW_TYPES:
             raise ValueError(
                 "workflow must be joint_tracker, shaper, backlash, or pd_tuner."
+            )
+        if self._capture_only and (
+            trossen_profile is not None
+            or (
+                workflow_name not in _CAPTURE_ONLY_WORKFLOWS
+                and not connect_test_requested
+            )
+        ):
+            raise ValueError(
+                "Capture-only mode supports only Joint Tracker and Shaper."
             )
         pd_unavailable = pd_tuner_capture_unavailable_reason(
             module.RobotInterface, require_gain_writer=False
@@ -1690,9 +1756,7 @@ class CanonicalCalibrationProvider(ArmClientProvider):
         selected_request = replace(
             request_base,
             sysid_type=_WORKFLOW_TYPES[workflow_name],
-            **_workflow_action_settings(
-                _WORKFLOW_TYPES[workflow_name], calibration_values
-            ),
+            **self._action_settings(_WORKFLOW_TYPES[workflow_name], calibration_values),
             robot_id=robot_id or "incomplete-robot-identity",
         ).validated()
         selected_calibration = asdict(selected_request)
@@ -1709,7 +1773,19 @@ class CanonicalCalibrationProvider(ArmClientProvider):
             }
             for workflow in _WORKFLOW_TYPES
         }
-        if not api_token_ready:
+        if self._capture_only:
+            safe_settings["capture_only"] = True
+            availability = cast(
+                dict[str, object], safe_settings["workflow_availability"]
+            )
+            for workflow in _WORKFLOW_TYPES:
+                if workflow not in _CAPTURE_ONLY_WORKFLOWS:
+                    availability[workflow] = {
+                        "available": False,
+                        "reason": "Not available in capture-only mode.",
+                    }
+            safe_settings["cloud_ready"] = False
+        elif not api_token_ready:
             safe_settings["cloud_ready"] = False
         else:
             safe_settings["cloud_ready"] = True
@@ -1736,6 +1812,12 @@ class CanonicalCalibrationProvider(ArmClientProvider):
         workflows = dict.fromkeys(_WORKFLOW_TYPES, cloud_workflow) if ready else {}
         if pd_unavailable:
             workflows.pop("pd_tuner", None)
+        if self._capture_only:
+            workflows = {
+                name: value
+                for name, value in workflows.items()
+                if name in _CAPTURE_ONLY_WORKFLOWS
+            }
         if ready:
             workflows[_CONNECT_TEST_WORKFLOW] = WorkflowDeclaration(
                 Capability.CONNECT_TEST,
@@ -1926,14 +2008,14 @@ class CanonicalCalibrationProvider(ArmClientProvider):
                 requested_calibration = dict(
                     cast(Mapping[str, object], configuration["calibration"])
                 )
-                requested_calibration.update(_workflow_action_settings(sysid_type, {}))
+                requested_calibration.update(self._action_settings(sysid_type, {}))
             if not isinstance(requested_calibration, Mapping):
                 raise ValueError("Requested calibration settings are unsupported.")
             normalized_calibration = _normalize_calibration_values(
                 requested_calibration
             )
             normalized_calibration.update(
-                _workflow_action_settings(sysid_type, normalized_calibration)
+                self._action_settings(sysid_type, normalized_calibration)
             )
             run_request = replace(
                 base_request,
@@ -1942,7 +2024,9 @@ class CanonicalCalibrationProvider(ArmClientProvider):
                 robot_id=cast(str, configuration["robot_id"]),
             ).validated()
             token = cast(str | None, context["api_token"])
-            if (
+            if self._capture_only:
+                token = None
+            elif (
                 run_request.identify_cloud_action
                 or run_request.fine_tune_cloud_action
                 or run_request.should_use_joint_tracker_mpc
@@ -2060,7 +2144,10 @@ class SharedCalibrationCapture:
             set_context(context)
         try:
             context.raise_if_cancelled()
-            if self._api_token:
+            if self._request.capture_only:
+                if self._api_token:
+                    raise ValueError("Capture-only runs must not hold a Cloud key.")
+            elif self._api_token:
                 self._arm.reforge_api_token = self._api_token
             elif (
                 self._request.identify_cloud_action
@@ -2074,7 +2161,7 @@ class SharedCalibrationCapture:
             if not self._request.test_mode:
                 self._reserve_output()
             # Joint Tracker and MPC-compensated Shaper can submit during acquisition.
-            if (
+            if not self._request.capture_only and (
                 self._request.sysid_type is SysIdType.JOINT_TRACKER
                 or self._request.should_use_joint_tracker_mpc
             ):
@@ -2097,6 +2184,8 @@ class SharedCalibrationCapture:
                     "Calibration output escaped its owned run directory."
                 )
             self._output_folder = path
+            if self._request.capture_only:
+                self._require_complete_capture(path)
             if self._request.sysid_type in {
                 SysIdType.SHAPER,
                 SysIdType.BACKLASH,
@@ -2156,6 +2245,22 @@ class SharedCalibrationCapture:
         except RunCancelled:
             self._cancelled = True
             raise
+
+    def _require_complete_capture(self, path: Path) -> None:
+        """Fail a capture-only run whose measurements are skipped or incomplete.
+
+        The owning acquisition record decides; partial files stay for review, and
+        nothing is exported, retried or moved again.
+        """
+        try:
+            validate_export(path, self._request.sysid_type.value)
+        except RunExportError as error:
+            raise CalibrationRunError(
+                "acquisition",
+                "capture_incomplete",
+                f"Capture incomplete: {error} The partial data was kept for "
+                "review and nothing was exported or retried.",
+            ) from None
 
     def artifacts(self) -> tuple[ArtifactReference, ...]:
         """Return only non-empty artifacts that remain inside this owned run root."""

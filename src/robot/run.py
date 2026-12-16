@@ -9,7 +9,22 @@ from pathlib import Path
 
 from reforge_core.calibration import run_helpers, validate_robot_interface
 
-from robot import robot_interface
+
+def _select_integration(integration_id: str) -> None:
+    """Apply an explicit per-run integration choice, or exit with status 2."""
+    try:
+        from robot import integration_registry
+    except ImportError:
+        print(
+            "--integration is not available: this package ships one adapter.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
+    try:
+        integration_registry.request_integration(integration_id)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(2) from None
 
 
 def main(argv: Sequence[str] | None = None) -> int | None:
@@ -18,7 +33,8 @@ def main(argv: Sequence[str] | None = None) -> int | None:
     Adapters with a CLI session hook are parsed before preparation; the hook
     then owns selected-model and live-interface resources through dispatch.
     The ``app`` command delegates to the local app launcher. Other commands may
-    connect to robot hardware, run calibration, or write model files.
+    connect to robot hardware, run calibration, or write model files. A leading
+    ``--integration <id>`` selects a registered adapter for this run only.
 
     Args:
         argv: Optional command-line arguments. Uses `sys.argv` when omitted.
@@ -28,6 +44,15 @@ def main(argv: Sequence[str] | None = None) -> int | None:
         FileNotFoundError: If the selected adapter model is unavailable.
     """
     arguments = list(argv) if argv is not None else sys.argv[1:]
+    if arguments[:1] == ["--integration"]:
+        if len(arguments) < 2:
+            print("--integration needs a registered name.", file=sys.stderr)
+            raise SystemExit(2)
+        _select_integration(arguments[1])
+        arguments = arguments[2:]
+    # Imported after the choice above, so only the selected adapter is loaded.
+    from robot import robot_interface
+
     if arguments[:1] == ["app"]:
         # A public export has one flattened canonical adapter and supplies it
         # directly. The private checkout keeps resolving through its existing
