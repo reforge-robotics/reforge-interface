@@ -11,22 +11,19 @@ The Almond Axol adapter requires Python 3.12. Hardware and KineCal qualification
 
 ## Install
 
-Use Python 3.11 or 3.12 for these examples. The install selects a compatible
-SDK release before 3.1.5. If you use Python 3.13 or newer, create a Python
-3.12 environment for this checkout.
-
-Run these commands from the repository root:
+Use CPython 3.12 or 3.13 on Linux. The package requires Reforge Core SDK
+3.1.5 or later. Run these commands from the repository root:
 
 ```bash
-python -m pip install -r src/robot/requirements.txt
-python -m pip install -e src/robot
+python -m pip install --only-binary=reforge-core -r src/robot/requirements.txt
+python -m pip install --only-binary=reforge-core -e src/robot
 ```
 
 To use the local browser app, install its optional dependencies and start the
 selected adapter's app command:
 
 ```bash
-python -m pip install -e "src/robot[app]"
+python -m pip install --only-binary=reforge-core -e "src/robot[app]"
 reforge-interface app
 ```
 
@@ -51,7 +48,8 @@ The installed command is `reforge-interface`; the former `reforge-robot`
 command has no compatibility alias. The existing `reforge-robot` settings
 directory is preserved, so saved settings need no migration.
 
-The Calibrate view offers Joint Tracker, Shaper, Backlash, and PD Tuner.
+The Calibrate view offers Joint Tracker, Shaper, Backlash, and PD Tuner
+according to the selected adapter's capabilities.
 Backlash defaults to capture plus Cloud identification for the Zero product,
 with capture-only available; its API model family remains `backlash`. This app
 does not offer Backlash fine tuning or activate compensation. PD Tuner captures

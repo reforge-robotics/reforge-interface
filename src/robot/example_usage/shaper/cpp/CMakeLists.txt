@@ -3,9 +3,6 @@ cmake_minimum_required(VERSION 3.24)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(ReforgeShaperExample VERSION 0.1.0 LANGUAGES CXX)
     find_package(ReforgeShaper CONFIG REQUIRED)
-    if(ReforgeShaper_VERSION VERSION_GREATER_EQUAL "3.1.5")
-      message(FATAL_ERROR "This example requires a Reforge Shaper SDK before 3.1.5.")
-    endif()
 endif()
 
 find_package(nlohmann_json 3.12.0 EXACT CONFIG QUIET)
@@ -38,8 +35,8 @@ if(NOT TARGET nlohmann_json::nlohmann_json)
     )
 endif()
 
-if(NOT TARGET ReforgeShaper::backend)
-    message(FATAL_ERROR "ReforgeShaper::backend is required by the C++ example")
+if(NOT TARGET ReforgeShaper::interface)
+    message(FATAL_ERROR "ReforgeShaper::interface is required by the C++ example")
 endif()
 
 set(
@@ -65,12 +62,12 @@ elseif(DEFINED PROJECT_VERSION)
 endif()
 
 get_target_property(
-    _reforge_backend_links ReforgeShaper::backend INTERFACE_LINK_LIBRARIES
+    _reforge_backend_links ReforgeShaper::interface INTERFACE_LINK_LIBRARIES
 )
 if("${_reforge_backend_links}" MATCHES "Python3|matplotlib|numpy")
     message(
         FATAL_ERROR
-        "ReforgeShaper::backend must not expose example plotting dependencies"
+        "ReforgeShaper::interface must not expose example plotting dependencies"
     )
 endif()
 
@@ -83,7 +80,7 @@ target_compile_definitions(
 )
 target_link_libraries(
     shaper_example_usage
-    PRIVATE ReforgeShaper::backend nlohmann_json::nlohmann_json
+    PRIVATE ReforgeShaper::interface nlohmann_json::nlohmann_json
 )
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
