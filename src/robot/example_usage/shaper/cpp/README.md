@@ -22,7 +22,7 @@ dependency:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade reforge-core matplotlib
+python -m pip install --upgrade 'reforge-core>=3.1.3,<3.1.5' matplotlib
 python -m pip install "nlohmann-json==3.12.0"
 ```
 
