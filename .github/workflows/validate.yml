@@ -94,7 +94,7 @@ jobs:
           assert project["dynamic"] == ["dependencies"]
           assert "dependencies" not in project
           assert project["optional-dependencies"] == {
-              "app": ["reforge-core[app]"]
+              "app": ["reforge-core[app]>=3.1.3,<3.1.5"]
           }
 
           setuptools = manifest["tool"]["setuptools"]
@@ -255,6 +255,8 @@ jobs:
           compatible_versions = []
           for release_version, release_files in project["releases"].items():
               parsed_version = Version(release_version)
+              if not Version("3.1.3") <= parsed_version < Version("3.1.5"):
+                  continue
               if parsed_version.is_prerelease or parsed_version.is_devrelease:
                   continue
               expected_filename = (
