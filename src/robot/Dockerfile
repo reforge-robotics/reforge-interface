@@ -1,6 +1,6 @@
 # Public package image template. The exporter renders the integration token
 # before publishing a target-specific package tree.
-FROM python:3.11-slim-bookworm
+FROM python:3.12-slim-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive \
     TZ=UTC \
@@ -21,9 +21,9 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 ARG ROBOT_INTEGRATION_ID=yaskawa_sdk
-ARG SDK_CANDIDATE_URL=https://files.pythonhosted.org/packages/ab/42/5543b13ddfc58a37065b6f7a739b391983b292ef3f15df9996bfea6316ff/reforge_core-3.1.4-cp311-cp311-manylinux_2_28_x86_64.whl
-ARG SDK_CANDIDATE_SHA256=075e8bc29913a7c563de61f9251e3a0bf0a496610b969469d97cc1400b8ebf3c
-ARG SDK_CANDIDATE_FILENAME=reforge_core-3.1.4-cp311-cp311-manylinux_2_28_x86_64.whl
+ARG SDK_CANDIDATE_URL=https://files.pythonhosted.org/packages/3e/3f/70d8336d5c34977a1db6fe6f39518a7f07fdf87d4d3e6dcd4f78c3e81dcb/reforge_core-3.1.5-cp312-cp312-manylinux_2_28_x86_64.whl
+ARG SDK_CANDIDATE_SHA256=b27b49e64e7c6e72d57cf03c1896205dee1de04bf1699d885335ae0c5c6b5edc
+ARG SDK_CANDIDATE_FILENAME=reforge_core-3.1.5-cp312-cp312-manylinux_2_28_x86_64.whl
 ENV REFORGE_ROBOT_DATA_DIR=/opt/reforge-interface/src/robot/data \
     REFORGE_ROBOT_MODELS_DIR=/opt/reforge-interface/src/robot/models
 
@@ -71,9 +71,10 @@ RUN set -eu; \
     rm -f "$candidate_path"
 RUN python -m pip install --no-cache-dir \
       --index-url https://pypi.org/simple \
+      --only-binary=reforge-core \
       -r requirements.txt
 
 COPY . .
-RUN python -m pip install --no-cache-dir -e . && \
+RUN python -m pip install --no-cache-dir --only-binary=reforge-core -e . && \
     python -m pip check && \
     python -c 'from importlib.metadata import version; from pathlib import Path; installed=version("reforge-core"); candidate=Path("/opt/reforge-core-candidate-version").read_text().strip(); assert installed==candidate, f"SDK candidate {candidate} is stale; PyPI requirements installed {installed}"'

@@ -94,6 +94,8 @@ MAX_ROBOT_JOINTS_BANDWIDTH = (
 # {~.~} IMU information
 USE_REFORGE_IMU = True
 DEFAULT_IMU_COMM_MODE: Literal["ble", "usb", "virtual"] = "virtual"
+# BLE is not supported on the ACU; the local app offers only these modes.
+SUPPORTED_IMU_COMM_MODES: tuple[str, ...] = ("virtual", "usb")
 DEFAULT_IMU_RECORD_MODE: Literal["streaming", "logging"] = "streaming"
 DEFAULT_IMU_RECORD_FREQUENCY_HZ = ROBOT_MAX_FREQ
 
