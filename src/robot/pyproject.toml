@@ -20,7 +20,7 @@ reforge-interface = "robot.run:main"
 
 [project.optional-dependencies]
 # Install the local browser app with `pip install .[app]`.
-app = ["reforge-core[app]"]
+app = ["reforge-core[app]>=3.1.3,<3.1.5"]
 
 [tool.setuptools]
 # The public export contains one ``robot`` namespace and any explicitly

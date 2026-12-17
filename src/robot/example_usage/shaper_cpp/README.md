@@ -21,7 +21,8 @@ drive the 0.005-second stream.
 On Ubuntu 24.04 with ROS 2 Jazzy sourced, the install helper first configures
 Reforge's signed public APT source using
 `https://reforge-robotics.github.io/reforge-core-cpp/setup.sh`, then installs
-the pinned base and ROS 2 companion packages:
+the pinned base and ROS 2 companion packages. Keep those versions for this
+checkout; the example requires the Shaper C++ SDK before 3.1.5:
 
 ```bash
 ./install_reforge_shaper.sh
