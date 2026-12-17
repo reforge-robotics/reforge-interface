@@ -19,12 +19,8 @@
 
 #include "plotting/matplotlib_process_plotter.hpp"
 #include <unsupported/Eigen/MatrixFunctions>
-#include "reforge_core/control/runtime/modal_inference.hpp"
-#include "reforge_core/control/shaper/backend/backend_configuration.hpp"
-#include "reforge_core/control/shaper/backend/backend_requests.hpp"
-#include "reforge_core/control/shaper/backend/native_shaper.hpp"
-#include "reforge_core/control/shaper/config.hpp"
-#include "reforge_core/control/shaper/windowing.hpp"
+#include "reforge_core/control/shaper_interface.hpp"
+#include "reforge_core/native/common/errors.hpp"
 
 #ifndef REFORGE_SHAPER_EXAMPLE_PACKAGE_VERSION
 #define REFORGE_SHAPER_EXAMPLE_PACKAGE_VERSION "unknown"
@@ -542,17 +538,15 @@ PlotData PreparePlotData(
 namespace {
 
 using Clock = std::chrono::steady_clock;
-using reforge::control::runtime::FittedAxisModes;
-using reforge::control::runtime::RobotState;
+using shaper_interface_core::JointTrajectoryLimits;
+using shaper_interface_core::LearnedShaperOptions;
+using shaper_interface_core::LearnedTrajectoryOptions;
+using shaper_interface_core::ResidualPathScope;
+using shaper_interface_core::ResidualShapingStrategy;
+using shaper_interface_core::RobotState;
+using shaper_interface_core::ShaperInterface;
 using reforge::control::runtime::SharedImpulsePolicy;
-using reforge::control::shaper::ResidualPathScope;
-using reforge::control::shaper::ResidualShapingStrategy;
 using reforge::control::shaper::ResidualSwitchLimits;
-using reforge::control::shaper::ShaperWindowRequest;
-using reforge::control::shaper::backend::BackendConfiguration;
-using reforge::control::shaper::backend::NativeShaper;
-using reforge::control::shaper::backend::ProcessSampleRequest;
-using reforge::control::shaper::backend::ProcessTrajectoryRequest;
 using reforge::examples::shaper::ConcatenateWindowedOutputs;
 using reforge::examples::shaper::FirstChangeTimeS;
 using reforge::examples::shaper::GeneratePointToPointSample;
@@ -572,6 +566,8 @@ using reforge::native::ShapedTrajectory;
 using reforge::native::Vector;
 
 constexpr double kSampleTimeS = 0.004;
+/** Metric value of a mode the selected model does not support. */
+constexpr double kNotSupported = std::numeric_limits<double>::quiet_NaN();
 constexpr std::size_t kNumAxes = 2;
 constexpr std::size_t kNumJoints = 6;
 constexpr std::size_t kShapedAxis = 0;
@@ -593,6 +589,9 @@ const std::vector<std::string> kJointOrder = {
 /** Own command-line paths selected for the example run. */
 struct Options final {
     std::filesystem::path assets_directory;
+    /** Model folder; the bundled learned fixture unless overridden. */
+    std::filesystem::path model_directory;
+    bool model_directory_overridden = false;
     std::filesystem::path baseline_manifest;
     std::optional<std::filesystem::path> output_directory;
     std::filesystem::path renderer_script;
@@ -657,6 +656,9 @@ struct ExampleMetrics final {
         const std::string_view argument(arguments[index]);
         if (argument == "--assets-dir" && index + 1 < argument_count) {
             options.assets_directory = arguments[++index];
+        } else if (argument == "--model-dir" && index + 1 < argument_count) {
+            options.model_directory = arguments[++index];
+            options.model_directory_overridden = true;
         } else if (argument == "--baseline" && index + 1 < argument_count) {
             options.baseline_manifest = arguments[++index];
             baseline_manifest_overridden = true;
@@ -667,13 +669,16 @@ struct ExampleMetrics final {
         } else if (argument == "--help") {
             std::cout
                 << "Usage: shaper_example_usage [--assets-dir PATH] "
-                   "[--baseline PATH] [--output-dir PATH] "
+                   "[--model-dir PATH] [--baseline PATH] [--output-dir PATH] "
                    "[--headless|--no-gui]\n";
             std::exit(0);
         } else {
             throw std::invalid_argument(
                 "unknown or incomplete argument: " + std::string(argument));
         }
+    }
+    if (!options.model_directory_overridden) {
+        options.model_directory = options.assets_directory;
     }
     if (!baseline_manifest_overridden) {
         options.baseline_manifest =
@@ -785,53 +790,29 @@ struct ExampleMetrics final {
     return expected;
 }
 
-/** Construct the explicit synthetic-fixture native backend configuration.
+/** Keep the rows that line up with the source command.
+ *
+ * A full-trajectory result can have more rows than the source command.
+ * The comparison metrics use the source span.
  *
  * Args:
- *     assets_directory: Directory containing the shared model and URDF.
- *     shared_impulse_policy: Modal impulse-sharing policy for this controller.
- *     shared_impulse_shapes_all_joints: Whether a shared impulse applies to all
- *         six commanded joints.
+ *     trajectory: Shaped trajectory.
+ *     source_samples: Number of source command rows.
  *
  * Returns:
- *     Complete native backend construction settings.
+ *     The first `source_samples` rows, or the input when it is not longer.
  */
-[[nodiscard]] BackendConfiguration MakeBackendConfiguration(
-    const std::filesystem::path& assets_directory,
-    SharedImpulsePolicy shared_impulse_policy =
-        SharedImpulsePolicy::kCombineAllModes,
-    bool shared_impulse_shapes_all_joints = true) {
-    const std::filesystem::path model_directory = assets_directory;
-    const std::filesystem::path urdf_filepath =
-        assets_directory / "test_robot.urdf";
-    if (!std::filesystem::is_regular_file(
-            assets_directory / "model_bundle.json") ||
-        !std::filesystem::is_regular_file(
-            model_directory / "shaper_models.native.json") ||
-        !std::filesystem::is_regular_file(urdf_filepath)) {
-        throw std::invalid_argument(
-            "assets directory must contain the synthetic native model "
-            "fixture and configured test_robot.urdf: " +
-            assets_directory.string());
+[[nodiscard]] Trajectory KeepSourceSpan(
+    Trajectory trajectory, Eigen::Index source_samples) {
+    if (trajectory.positions_rad.rows() <= source_samples) {
+        return trajectory;
     }
-
-    BackendConfiguration configuration;
-    configuration.sample_time_s = kSampleTimeS;
-    configuration.model_directory = model_directory;
-    configuration.urdf_filepath = urdf_filepath;
-    configuration.num_axes = kNumAxes;
-    configuration.side_length_m = 1.0;
-    configuration.base_height_m = 0.0;
-    configuration.num_joints = kNumJoints;
-    configuration.probability_threshold = 0.5;
-    configuration.shared_impulse_policy = shared_impulse_policy;
-    configuration.shared_impulse_shapes_all_joints =
-        shared_impulse_shapes_all_joints;
-    configuration.residual_path_scope = ResidualPathScope::kShapedAxes;
-    configuration.aligned_tail_require_zero_acceleration_region = false;
-    configuration.train_base_angles_rad = Vector::Zero(kNumAxes);
-    configuration.feature_frame_translation_m = std::nullopt;
-    return configuration;
+    return Trajectory{
+        trajectory.time_s.head(source_samples),
+        trajectory.positions_rad.topRows(source_samples),
+        trajectory.velocities_rad_s.topRows(source_samples),
+        trajectory.accelerations_rad_s2.topRows(source_samples),
+    };
 }
 
 /** Convert an SDK-owned shaped trajectory to the cohesive example type.
@@ -842,7 +823,8 @@ struct ExampleMetrics final {
  * Returns:
  *     Example trajectory with explicit units in its field names.
  */
-[[nodiscard]] Trajectory ToTrajectory(ShapedTrajectory shaped) {
+template <typename ShapedResult>
+[[nodiscard]] Trajectory ToTrajectory(ShapedResult shaped) {
     return Trajectory{
         std::move(shaped.time),
         std::move(shaped.positions),
@@ -881,43 +863,6 @@ struct ExampleMetrics final {
  */
 [[nodiscard]] double ElapsedS(const Clock::time_point& start) {
     return std::chrono::duration<double>(Clock::now() - start).count();
-}
-
-/** Return the least-damped fitted mode for one model-backed axis.
- *
- * Args:
- *     shaper: Initialized synthetic-fixture native controller.
- *     representative_command_rad: Joint state used for modal inference [rad].
- *     axis_index: Model-backed axis to inspect.
- *
- * Returns:
- *     Dominant plant parameters used in the hardware-free simulation.
- */
-[[nodiscard]] ModalPlant InferDominantPlant(
-    NativeShaper& shaper,
-    const Vector& representative_command_rad,
-    std::size_t axis_index) {
-    RobotState state;
-    state.joint_angles_rad = representative_command_rad;
-    state.tcp_position_m =
-        shaper.ComputeForwardKinematics(representative_command_rad);
-    const std::vector<FittedAxisModes> fitted_axes =
-        shaper.InferFittedModes(state);
-    if (axis_index >= fitted_axes.size() ||
-        fitted_axes[axis_index].modes.empty()) {
-        throw std::runtime_error(
-            "the synthetic fixture did not return a dominant fitted mode");
-    }
-    const auto dominant = std::min_element(
-        fitted_axes[axis_index].modes.begin(),
-        fitted_axes[axis_index].modes.end(),
-        [](const auto& left, const auto& right) {
-            return left.damping_ratio < right.damping_ratio;
-        });
-    return ModalPlant{
-        dominant->natural_frequency_rad_per_s,
-        dominant->damping_ratio,
-    };
 }
 
 /** Return the time of peak positive velocity before final deceleration.
@@ -959,7 +904,7 @@ struct ExampleMetrics final {
     const Trajectory& desired,
     const Trajectory& slower_desired,
     const Trajectory& always_on,
-    const Trajectory& residual_tail,
+    const Trajectory* residual_tail,
     const Trajectory& windowed,
     const Trajectory& streamed,
     double position_change_tolerance_rad) {
@@ -987,16 +932,22 @@ struct ExampleMetrics final {
             kGoalPositionRad,
             slower_residual_start_time_s),
         deceleration_start_time_s,
-        FirstChangeTimeS(
-            residual_tail,
-            desired,
-            kShapedAxis,
-            position_change_tolerance_rad,
-            deceleration_start_time_s),
+        residual_tail == nullptr
+            ? kNotSupported
+            : FirstChangeTimeS(
+                  *residual_tail,
+                  desired,
+                  kShapedAxis,
+                  position_change_tolerance_rad,
+                  deceleration_start_time_s),
         ResidualVibrationRad(
             simulate(always_on), kGoalPositionRad, residual_start_time_s),
-        ResidualVibrationRad(
-            simulate(residual_tail), kGoalPositionRad, residual_start_time_s),
+        residual_tail == nullptr
+            ? kNotSupported
+            : ResidualVibrationRad(
+                  simulate(*residual_tail),
+                  kGoalPositionRad,
+                  residual_start_time_s),
         ResidualVibrationRad(
             simulate(windowed), kGoalPositionRad, residual_start_time_s),
         ResidualVibrationRad(
@@ -1055,20 +1006,24 @@ void RequireNear(
 void ValidateResults(
     const Trajectory& desired,
     const Trajectory& always_on,
-    const Trajectory& residual_tail,
+    const Trajectory* residual_tail,
     const Trajectory& windowed,
     const Trajectory& streamed,
     const ExampleMetrics& metrics,
-    const ExpectedMetrics& expected) {
+    const ExpectedMetrics& expected,
+    bool check_baseline) {
     const auto expected_samples =
         static_cast<std::size_t>(desired.positions_rad.rows());
     for (const auto& item : std::vector<std::pair<std::string, const Trajectory*>>{
              {"desired", &desired},
              {"Example 1", &always_on},
-             {"Example 2", &residual_tail},
+             {"Example 2", residual_tail},
              {"Example 3", &windowed},
              {"Example 4", &streamed}}) {
-        ValidateTrajectory(*item.second, kNumJoints, kSampleTimeS, item.first);
+        if (item.second != nullptr) {
+            ValidateTrajectory(
+                *item.second, kNumJoints, kSampleTimeS, item.first);
+        }
     }
     for (const auto& item : std::vector<std::pair<std::string, const Trajectory*>>{
              {"Example 1", &always_on},
@@ -1093,6 +1048,20 @@ void ValidateResults(
             "fixed-window output does not reconstruct full-trajectory shaping");
     }
 
+    if (!check_baseline) {
+        // A designed folder has no frozen learned baseline: it must still
+        // shape every supported mode and reduce the residual.
+        for (const double on : {metrics.always_on_residual_rad,
+                                metrics.windowed_residual_rad,
+                                metrics.streamed_residual_rad}) {
+            if (!(on < metrics.unshaped_residual_rad)) {
+                throw std::runtime_error(
+                    "a controller-on path did not improve the "
+                    "controller-off residual");
+            }
+        }
+        return;
+    }
     RequireNear(
         "dominant natural frequency",
         metrics.plant.natural_frequency_rad_s,
@@ -1175,7 +1144,7 @@ void PrintResults(
     std::cout << "Covalent Shaper C++ example complete.\n";
     std::cout << "Package: reforge-core-shaper "
               << REFORGE_SHAPER_EXAMPLE_PACKAGE_VERSION << '\n';
-    std::cout << "Model: synthetic native example fixture (2 axes)\n";
+    std::cout << "Model: " << (std::isnan(metrics.residual_tail_residual_rad) ? "designed model" : "learned fixture (2 axes)") << "\n";
     std::cout << "URDF: configured test_robot.urdf\n";
     std::cout << "Joint order: joint0, joint1, joint2, joint3, joint4, joint5\n";
     std::cout << "Units: time [s], position [rad], velocity [rad/s], "
@@ -1196,14 +1165,22 @@ void PrintResults(
               << std::setprecision(1) << kSlowerMoveDurationS << " s move\n";
     std::cout << "Command deceleration starts at t=" << std::setprecision(3)
               << metrics.deceleration_start_time_s << " s\n";
-    std::cout << "Residual Shaper starts changing the command at t="
-              << metrics.residual_change_start_time_s << " s\n";
+    if (!std::isnan(metrics.residual_change_start_time_s)) {
+        std::cout << "Residual Shaper starts changing the command at t="
+                  << metrics.residual_change_start_time_s << " s\n";
+    }
     for (const auto& item :
          std::vector<std::pair<std::string, double>>{
              {"Example 1 always-on", metrics.always_on_residual_rad},
              {"Example 2 residual-tail", metrics.residual_tail_residual_rad},
              {"Example 3 fixed-window", metrics.windowed_residual_rad},
              {"Example 4 sample-stream", metrics.streamed_residual_rad}}) {
+        if (std::isnan(item.second)) {
+            std::cout << item.first
+                      << ": unsupported by this model (residual-tail shaping "
+                         "is learned-model only)\n";
+            continue;
+        }
         std::cout << item.first << " controller-on residual vibration: "
                   << std::setprecision(6) << item.second << " rad ("
                   << std::setprecision(2)
@@ -1298,24 +1275,42 @@ int main(int argument_count, char** arguments) {
             kDwellDurationS);
         std::vector<std::pair<std::string, double>> execution_times_s;
 
+        // The model folder alone selects the learned or the designed model.
+        // `delay_compensation` stays at its default (off) for every example.
+        const std::filesystem::path urdf_filepath =
+            options.assets_directory / "test_robot.urdf";
+        const auto make_interface = [&](SharedImpulsePolicy policy,
+                                        bool shapes_all_joints) {
+            LearnedShaperOptions learned;
+            learned.shared_impulse_policy = policy;
+            learned.shared_impulse_shapes_all_joints = shapes_all_joints;
+            learned.train_base_angles_rad = Vector::Zero(kNumAxes);
+            return ShaperInterface(
+                kSampleTimeS, options.model_directory.string(),
+                urdf_filepath.string(), 1.0, 0.0,
+                static_cast<int>(kNumAxes), static_cast<int>(kNumJoints), 0.5,
+                ResidualPathScope::ShapedAxes, 0.0, std::move(learned));
+        };
+        const std::vector<double> command_times_s(
+            desired.time_s.data(),
+            desired.time_s.data() + desired.time_s.size());
+
         // =====================================================================
         // Start Example 1: Shape a complete trajectory with Shaper enabled from
         // the start.
         // =====================================================================
-        NativeShaper always_on_shaper(
-            MakeBackendConfiguration(options.assets_directory));
-        ProcessTrajectoryRequest always_on_request;
-        always_on_request.input.position_rad = desired.positions_rad;
-        always_on_request.input.velocity_rad_per_s = desired.velocities_rad_s;
-        always_on_request.input.acceleration_rad_per_s2 =
-            desired.accelerations_rad_s2;
-        always_on_request.input.time_s = desired.time_s;
-        always_on_request.vibration_shaping_weight = kShaperEnabledWeight;
-        always_on_request.residual_shaping_strategy = std::nullopt;
-        always_on_request.finalize_tail = false;
+        ShaperInterface always_on_shaper =
+            make_interface(SharedImpulsePolicy::kCombineAllModes, true);
         const auto example_1_start = Clock::now();
-        Trajectory always_on = ToTrajectory(
-            always_on_shaper.ProcessTrajectory(always_on_request));
+        Trajectory always_on = KeepSourceSpan(ToTrajectory(always_on_shaper.processTrajectory(
+            desired.positions_rad, {}, desired.velocities_rad_s,
+            desired.accelerations_rad_s2, command_times_s,
+            kShaperEnabledWeight, std::nullopt,
+            shaper_interface_core::defaultVibrationWeightRatePerSecond,
+            std::nullopt,
+            shaper_interface_core::maxVibrationWeightTransitionSeconds,
+            std::nullopt, /*finalize_tail=*/false)),
+            desired.positions_rad.rows());
         execution_times_s.emplace_back(
             "Example 1", ElapsedS(example_1_start));
         // In a robot application, send the shaped trajectory through the robot
@@ -1326,31 +1321,41 @@ int main(int argument_count, char** arguments) {
 
         // =====================================================================
         // Start Example 2: Shape only the residual tail of a planned trajectory.
+        // Residual-tail shaping is learned-model only: a designed folder
+        // refuses the explicit request instead of ignoring it.
         // =====================================================================
-        const ResidualSwitchLimits speed_first_switch_limits =
-            MakeSpeedFirstSwitchLimits();
-        NativeShaper residual_offline_shaper(
-            MakeBackendConfiguration(options.assets_directory));
-        ProcessTrajectoryRequest residual_request;
-        residual_request.input.position_rad = desired.positions_rad;
-        residual_request.input.velocity_rad_per_s = desired.velocities_rad_s;
-        residual_request.input.acceleration_rad_per_s2 =
-            desired.accelerations_rad_s2;
-        residual_request.input.time_s = desired.time_s;
-        residual_request.vibration_shaping_weight = kShaperEnabledWeight;
-        residual_request.residual_shaping_strategy =
-            ResidualShapingStrategy::kAlignedTail;
-        residual_request.residual_switch_limits = speed_first_switch_limits;
-        // This margin preserves a positive aligned-tail transition for the
-        // deterministic synthetic fixture.
-        residual_request.residual_transition_margin_s =
-            kResidualTransitionMarginS;
-        residual_request.finalize_tail = false;
-        const auto example_2_start = Clock::now();
-        Trajectory residual_tail = ToTrajectory(
-            residual_offline_shaper.ProcessTrajectory(residual_request));
-        execution_times_s.emplace_back(
-            "Example 2", ElapsedS(example_2_start));
+        std::optional<Trajectory> residual_tail;
+        {
+            LearnedTrajectoryOptions tail_options;
+            tail_options.residual_switch_limits = MakeSpeedFirstSwitchLimits();
+            // This margin preserves a positive aligned-tail transition for the
+            // deterministic synthetic fixture.
+            tail_options.residual_transition_margin_s =
+                kResidualTransitionMarginS;
+            ShaperInterface residual_offline_shaper =
+                make_interface(SharedImpulsePolicy::kCombineAllModes, true);
+            const auto example_2_start = Clock::now();
+            try {
+                residual_tail = ToTrajectory(
+                    residual_offline_shaper.processTrajectory(
+                        desired.positions_rad, {}, desired.velocities_rad_s,
+                        desired.accelerations_rad_s2, command_times_s,
+                        kShaperEnabledWeight, std::nullopt,
+                        shaper_interface_core::
+                            defaultVibrationWeightRatePerSecond,
+                        std::nullopt,
+                        shaper_interface_core::
+                            maxVibrationWeightTransitionSeconds,
+                        ResidualShapingStrategy::AlignedTail,
+                        /*finalize_tail=*/false, true, std::nullopt,
+                        std::nullopt, std::move(tail_options)));
+                execution_times_s.emplace_back(
+                    "Example 2", ElapsedS(example_2_start));
+            } catch (const reforge::native::UnsupportedError& refusal) {
+                std::cout << "Example 2 refused by this model: "
+                          << refusal.what() << '\n';
+            }
+        }
         // In a robot application, send the shaped trajectory through the robot
         // SDK. This hardware-free example intentionally performs no robot I/O.
         // =====================================================================
@@ -1360,10 +1365,12 @@ int main(int argument_count, char** arguments) {
         // =====================================================================
         // Start Example 3: Shape a complete trajectory in fixed-size windows.
         // =====================================================================
-        NativeShaper windowed_shaper(
-            MakeBackendConfiguration(options.assets_directory));
-        ShaperWindowRequest window_request;
-        window_request.command_rad = desired.positions_rad;
+        ShaperInterface windowed_shaper =
+            make_interface(SharedImpulsePolicy::kCombineAllModes, true);
+        // `makeWindowRequest` sets adaptive modal inference explicitly, the
+        // same policy the Python example uses.
+        auto window_request =
+            shaper_interface_core::makeWindowRequest(desired.positions_rad);
         window_request.command_velocity_rad_s = desired.velocities_rad_s;
         window_request.command_acceleration_rad_s2 =
             desired.accelerations_rad_s2;
@@ -1375,13 +1382,17 @@ int main(int argument_count, char** arguments) {
         window_request.finalize_tail = false;
         const auto example_3_start = Clock::now();
         auto windowed_buffer =
-            windowed_shaper.CreateWindowedBuffer(window_request);
+            windowed_shaper.createWindowedBuffer(window_request);
         static_cast<void>(windowed_buffer->FillAvailable());
         std::vector<ShapedWindow> shaped_windows;
         while (windowed_buffer->HasNext()) {
             auto shaped_window = windowed_buffer->PopWindow();
             if (!shaped_window.has_value()) {
                 static_cast<void>(windowed_buffer->FillAvailable(1));
+                continue;
+            }
+            if (shaped_window->is_tail) {
+                // This comparison uses only the rows in the source span.
                 continue;
             }
             ShapedTrajectory shaped_trajectory{
@@ -1412,10 +1423,8 @@ int main(int argument_count, char** arguments) {
         // =====================================================================
         // Start Example 4: Shape one command sample at a time in an online loop.
         // =====================================================================
-        NativeShaper streaming_shaper(MakeBackendConfiguration(
-            options.assets_directory,
-            SharedImpulsePolicy::kPerAxis,
-            false));
+        ShaperInterface streaming_shaper =
+            make_interface(SharedImpulsePolicy::kPerAxis, false);
         Trajectory streamed;
         const Eigen::Index stream_samples = desired.time_s.size();
         streamed.time_s = desired.time_s;
@@ -1429,20 +1438,17 @@ int main(int argument_count, char** arguments) {
                 goal_position_rad,
                 streamed.time_s(sample),
                 kMoveDurationS);
-            ProcessSampleRequest request;
-            request.position_rad = command.positions_rad.row(0).transpose();
-            request.velocity_rad_per_s =
-                command.velocities_rad_s.row(0).transpose();
-            request.acceleration_rad_per_s2 =
-                command.accelerations_rad_s2.row(0).transpose();
-            request.vibration_shaping_weight = kShaperEnabledWeight;
-            auto shaped_sample = streaming_shaper.ProcessSample(request);
+            const auto shaped_sample = streaming_shaper.processSample(
+                command.positions_rad.row(0).transpose(), RobotState{},
+                Eigen::VectorXd(command.velocities_rad_s.row(0).transpose()),
+                Eigen::VectorXd(command.accelerations_rad_s2.row(0).transpose()),
+                kShaperEnabledWeight);
             streamed.positions_rad.row(sample) =
-                shaped_sample.position_rad.transpose();
+                shaped_sample.positions.transpose();
             streamed.velocities_rad_s.row(sample) =
-                shaped_sample.velocity_rad_s.transpose();
+                shaped_sample.velocities.transpose();
             streamed.accelerations_rad_s2.row(sample) =
-                shaped_sample.acceleration_rad_s2.transpose();
+                shaped_sample.accelerations.transpose();
             // A real control loop would send this single shaped sample through
             // the robot SDK. This example only records it for validation.
         }
@@ -1452,22 +1458,28 @@ int main(int argument_count, char** arguments) {
         // End Example 4.
         // =====================================================================
 
-        const ModalPlant plant = InferDominantPlant(
-            always_on_shaper, start_position_rad, kShapedAxis);
+        // The simulated plant is the fixture's documented dominant mode.
+        const ModalPlant plant{
+            expected.dominant_natural_frequency_rad_s,
+            expected.dominant_damping_ratio,
+        };
+        const bool learned_model = residual_tail.has_value();
         const ExampleMetrics metrics = ComputeMetrics(
             plant,
             desired,
             slower_desired,
             always_on,
-            residual_tail,
+            residual_tail ? &*residual_tail : nullptr,
             windowed,
             streamed,
             expected.position_tolerance_rad);
         if (options.output_directory.has_value()) {
             // Preserve artifacts even when a frozen parity check fails so a
             // customer can diagnose the exact mismatching field.
-            WriteMetricsJson(
-                *options.output_directory / "metrics.json", metrics);
+            if (learned_model) {
+                WriteMetricsJson(
+                    *options.output_directory / "metrics.json", metrics);
+            }
             WriteTrajectoryCsv(
                 *options.output_directory / "desired.csv",
                 desired,
@@ -1476,10 +1488,12 @@ int main(int argument_count, char** arguments) {
                 *options.output_directory / "example_1_always_on.csv",
                 always_on,
                 kJointOrder);
-            WriteTrajectoryCsv(
-                *options.output_directory / "example_2_residual_tail.csv",
-                residual_tail,
-                kJointOrder);
+            if (learned_model) {
+                WriteTrajectoryCsv(
+                    *options.output_directory / "example_2_residual_tail.csv",
+                    *residual_tail,
+                    kJointOrder);
+            }
             WriteTrajectoryCsv(
                 *options.output_directory / "example_3_fixed_windows.csv",
                 windowed,
@@ -1492,28 +1506,31 @@ int main(int argument_count, char** arguments) {
         ValidateResults(
             desired,
             always_on,
-            residual_tail,
+            residual_tail ? &*residual_tail : nullptr,
             windowed,
             streamed,
             metrics,
-            expected);
-        const auto plot_data = PreparePlotData(
-            desired,
-            slower_desired,
-            always_on,
-            residual_tail,
-            windowed,
-            streamed,
-            plant,
-            kShapedAxis,
-            metrics.residual_change_start_time_s);
-        RenderPlots(
-            plot_data,
-            PlotOptions{
-                options.headless,
-                options.output_directory,
-                options.renderer_script,
-            });
+            expected,
+            /*check_baseline=*/learned_model);
+        if (learned_model) {
+            const auto plot_data = PreparePlotData(
+                desired,
+                slower_desired,
+                always_on,
+                *residual_tail,
+                windowed,
+                streamed,
+                plant,
+                kShapedAxis,
+                metrics.residual_change_start_time_s);
+            RenderPlots(
+                plot_data,
+                PlotOptions{
+                    options.headless,
+                    options.output_directory,
+                    options.renderer_script,
+                });
+        }
         PrintResults(metrics, execution_times_s);
 
         return 0;

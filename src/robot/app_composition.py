@@ -620,8 +620,13 @@ def validate_app_settings(
         raise ValueError("robot_id must be one path-safe identity component.")
     if cast(str, candidate["imu_record_mode"]) not in {"streaming", "logging"}:
         raise ValueError("imu_record_mode must be streaming or logging.")
-    if cast(str, candidate["imu_comm_mode"]) not in {"ble", "usb", "virtual"}:
-        raise ValueError("imu_comm_mode must be ble, usb, or virtual.")
+    supported_imu_modes = tuple(
+        getattr(module, "SUPPORTED_IMU_COMM_MODES", ("ble", "usb", "virtual"))
+    )
+    if cast(str, candidate["imu_comm_mode"]) not in supported_imu_modes:
+        raise ValueError(
+            "imu_comm_mode must be " + ", ".join(sorted(supported_imu_modes)) + "."
+        )
     if (
         _finite_number(candidate["imu_record_frequency_hz"], "imu_record_frequency_hz")
         <= 0.0
@@ -1773,6 +1778,27 @@ class CanonicalCalibrationProvider(ArmClientProvider):
             }
             for workflow in _WORKFLOW_TYPES
         }
+        prerequisite_check = getattr(module, "calibration_prerequisite_issues", None)
+        prerequisite_reason = (
+            " ".join(prerequisite_check()) if callable(prerequisite_check) else ""
+        )
+        connect_check = getattr(module, "connect_test_prerequisite_issues", None)
+        connect_reason = " ".join(connect_check()) if callable(connect_check) else ""
+        if prerequisite_reason:
+            # Connect Test stays available; motion workflows are not admitted.
+            prerequisite_availability = cast(
+                dict[str, dict[str, object]], safe_settings["workflow_availability"]
+            )
+            for workflow, entry in prerequisite_availability.items():
+                if entry["available"]:
+                    prerequisite_availability[workflow] = {
+                        "available": False,
+                        "reason": prerequisite_reason,
+                    }
+        if connect_reason:
+            cast(dict[str, dict[str, object]], safe_settings["workflow_availability"])[
+                _CONNECT_TEST_WORKFLOW
+            ] = {"available": False, "reason": connect_reason}
         if self._capture_only:
             safe_settings["capture_only"] = True
             availability = cast(
@@ -1812,13 +1838,15 @@ class CanonicalCalibrationProvider(ArmClientProvider):
         workflows = dict.fromkeys(_WORKFLOW_TYPES, cloud_workflow) if ready else {}
         if pd_unavailable:
             workflows.pop("pd_tuner", None)
+        if prerequisite_reason:
+            workflows.clear()
         if self._capture_only:
             workflows = {
                 name: value
                 for name, value in workflows.items()
                 if name in _CAPTURE_ONLY_WORKFLOWS
             }
-        if ready:
+        if ready and not connect_reason:
             workflows[_CONNECT_TEST_WORKFLOW] = WorkflowDeclaration(
                 Capability.CONNECT_TEST,
                 frozenset({ArmDataField.JOINT_POSITION}),
@@ -1827,7 +1855,8 @@ class CanonicalCalibrationProvider(ArmClientProvider):
             identity,
             safe_settings,
             (
-                frozenset({Capability.CALIBRATION, Capability.CONNECT_TEST})
+                frozenset(set() if prerequisite_reason else {Capability.CALIBRATION})
+                | (set() if connect_reason else {Capability.CONNECT_TEST})
                 if ready
                 else frozenset()
             ),

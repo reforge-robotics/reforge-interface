@@ -17,7 +17,6 @@ from robot.example_usage.shaper.python.example_utility import (
 )
 from reforge_core.control.shaper import (
     ResidualShapingStrategy,
-    ShaperBackendKind,
     ShaperInterface,
 )
 
@@ -41,9 +40,6 @@ SWITCH_MAX_ACCELERATION_RAD_S2 = 45.0
 SWITCH_MAX_SEARCH_S = 0.75
 SWITCH_WINDOW_TARGET_MARGIN_S = 0.0
 SWITCH_MAX_QP_ATTEMPTS = 10
-
-# This example ships a Torch model for deterministic Python-backend metrics.
-EXAMPLE_BACKEND_KIND = ShaperBackendKind.PYTHON
 
 
 def _parse_urdf_filepath() -> Path:
@@ -99,7 +95,6 @@ def main(urdf_filepath: Path) -> None:
         urdf_filepath=str(urdf_filepath),
         num_axes=NUM_AXES,
         num_joints=NUM_JOINTS,
-        backend_kind=EXAMPLE_BACKEND_KIND,
     )
     always_on_shaped = always_on_shaper.process_trajectory(
         command=desired_trajectory_rad,
@@ -119,8 +114,8 @@ def main(urdf_filepath: Path) -> None:
     # Start Example 2: Shape only the residual tail of a planned trajectory.
     # =========================================================================
     speed_first_switch_limits = make_speed_first_switch_limits(
-        max_velocity_rad_s=SWITCH_MAX_VELOCITY_RAD_S,
-        max_acceleration_rad_s2=SWITCH_MAX_ACCELERATION_RAD_S2,
+        max_velocity_rad_s=[SWITCH_MAX_VELOCITY_RAD_S] * NUM_JOINTS,
+        max_acceleration_rad_s2=[SWITCH_MAX_ACCELERATION_RAD_S2] * NUM_JOINTS,
         max_search_s=SWITCH_MAX_SEARCH_S,
         max_qp_attempts=SWITCH_MAX_QP_ATTEMPTS,
         window_target_margin_s=SWITCH_WINDOW_TARGET_MARGIN_S,
@@ -137,7 +132,6 @@ def main(urdf_filepath: Path) -> None:
         urdf_filepath=str(urdf_filepath),
         num_axes=NUM_AXES,
         num_joints=NUM_JOINTS,
-        backend_kind=EXAMPLE_BACKEND_KIND,
     )
     residual_offline_shaped = residual_offline_shaper.process_trajectory(
         command=desired_trajectory_rad,
@@ -163,7 +157,6 @@ def main(urdf_filepath: Path) -> None:
         urdf_filepath=str(urdf_filepath),
         num_axes=NUM_AXES,
         num_joints=NUM_JOINTS,
-        backend_kind=EXAMPLE_BACKEND_KIND,
     )
     windowed_buffer = windowed_shaper.create_windowed_buffer(
         command=desired_trajectory_rad,
@@ -209,7 +202,6 @@ def main(urdf_filepath: Path) -> None:
         urdf_filepath=str(urdf_filepath),
         num_axes=NUM_AXES,
         num_joints=NUM_JOINTS,
-        backend_kind=EXAMPLE_BACKEND_KIND,
         shared_impulse_policy="per_axis",
         shared_impulse_shapes_all_joints=False,
     )

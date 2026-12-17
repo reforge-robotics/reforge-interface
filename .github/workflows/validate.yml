@@ -19,10 +19,11 @@ jobs:
     # must not pass while any value is still a sentinel.
     env:
       REFORGE_ROBOT_INTEGRATION_ID: "denso_bcap"
-      REFORGE_ROBOT_PYTHON_MINIMUM: "3.11"
-      REFORGE_CORE_CANDIDATE_URL: "https://files.pythonhosted.org/packages/ab/42/5543b13ddfc58a37065b6f7a739b391983b292ef3f15df9996bfea6316ff/reforge_core-3.1.4-cp311-cp311-manylinux_2_28_x86_64.whl"
-      REFORGE_CORE_CANDIDATE_SHA256: "075e8bc29913a7c563de61f9251e3a0bf0a496610b969469d97cc1400b8ebf3c"
-      REFORGE_CORE_CANDIDATE_FILENAME: "reforge_core-3.1.4-cp311-cp311-manylinux_2_28_x86_64.whl"
+      REFORGE_ROBOT_PYTHON_MINIMUM: "3.12"
+      REFORGE_CORE_MINIMUM: "3.1.5"
+      REFORGE_CORE_CANDIDATE_URL: "https://files.pythonhosted.org/packages/3e/3f/70d8336d5c34977a1db6fe6f39518a7f07fdf87d4d3e6dcd4f78c3e81dcb/reforge_core-3.1.5-cp312-cp312-manylinux_2_28_x86_64.whl"
+      REFORGE_CORE_CANDIDATE_SHA256: "b27b49e64e7c6e72d57cf03c1896205dee1de04bf1699d885335ae0c5c6b5edc"
+      REFORGE_CORE_CANDIDATE_FILENAME: "reforge_core-3.1.5-cp312-cp312-manylinux_2_28_x86_64.whl"
 
     steps:
       - name: Check out public source
@@ -89,12 +90,12 @@ jobs:
           )
           project = manifest["project"]
           assert project["requires-python"] == (
-              ">=" + os.environ["REFORGE_ROBOT_PYTHON_MINIMUM"]
+              ">=" + os.environ["REFORGE_ROBOT_PYTHON_MINIMUM"] + ",<3.14"
           )
           assert project["dynamic"] == ["dependencies"]
           assert "dependencies" not in project
           assert project["optional-dependencies"] == {
-              "app": ["reforge-core[app]>=3.1.3,<3.1.5"]
+              "app": ["reforge-core[app]>=" + os.environ["REFORGE_CORE_MINIMUM"]]
           }
 
           setuptools = manifest["tool"]["setuptools"]
@@ -255,12 +256,14 @@ jobs:
           compatible_versions = []
           for release_version, release_files in project["releases"].items():
               parsed_version = Version(release_version)
-              if not Version("3.1.3") <= parsed_version < Version("3.1.5"):
-                  continue
-              if parsed_version.is_prerelease or parsed_version.is_devrelease:
+              if (
+                  parsed_version.is_prerelease
+                  or parsed_version.is_devrelease
+                  or parsed_version < Version(os.environ["REFORGE_CORE_MINIMUM"])
+              ):
                   continue
               expected_filename = (
-                  f"reforge_core-{release_version}-cp311-cp311-"
+                  f"reforge_core-{release_version}-cp312-cp312-"
                   "manylinux_2_28_x86_64.whl"
               )
               compatible_files = [
@@ -274,10 +277,10 @@ jobs:
               elif compatible_files:
                   raise AssertionError(
                       f"PyPI release {release_version} has duplicate compatible "
-                      "CPython 3.11 manylinux x86-64 wheels"
+                      "CPython 3.12 manylinux x86-64 wheels"
                   )
           assert compatible_versions, (
-              "PyPI has no non-yanked CPython 3.11 manylinux x86-64 wheel"
+              "PyPI has no supported non-yanked CPython 3.12 manylinux x86-64 wheel"
           )
           latest_version = max(compatible_versions)[1]
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as github_env:
@@ -295,8 +298,9 @@ jobs:
           echo "${readme_venv}/bin" >> "$GITHUB_PATH"
           "${readme_venv}/bin/python" -m pip install --no-cache-dir \
             --index-url https://pypi.org/simple \
+            --only-binary=reforge-core \
             -r src/robot/requirements.txt
-          "${readme_venv}/bin/python" -m pip install --no-cache-dir -e src/robot
+          "${readme_venv}/bin/python" -m pip install --no-cache-dir --only-binary=reforge-core -e src/robot
           "${readme_venv}/bin/python" -m pip check
           "${readme_venv}/bin/python" - <<'PY'
           import os
