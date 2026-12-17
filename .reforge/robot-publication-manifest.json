@@ -5,7 +5,7 @@
   "managed_files": {
     ".github/workflows/validate.yml": {
       "mode": 420,
-      "sha256": "ffa539bf24236ea10d99efa5aa5de64b7eef4653528bab8c34ca106822812001",
+      "sha256": "3cf2005360829814bac844c73e31c4c5edfa88d8d3b4e28c61eaefb5d9e65a70",
       "sources": [
         {
           "sha256": "c4022c2a4832555627e4801b0fde6d7f2e8d1643d7d5c632b7e45650b5a1cc94"
@@ -14,7 +14,7 @@
     },
     "README.md": {
       "mode": 420,
-      "sha256": "62cbc2c82eec24a3a60d76ca38cf8a4b0b3ef6af2da95fbf8560bad6dfb23220",
+      "sha256": "f5aea841a09f009df75076f490d6ea60d14a74d31ca69c54e4252449afee209c",
       "sources": [
         {
           "sha256": "3db53a90b05fa4ddc0437c9877a557214031643a9601493d68535ee8d05a5b8c"
@@ -77,7 +77,7 @@
     },
     "src/robot/Dockerfile": {
       "mode": 420,
-      "sha256": "71d543803e2f098dc1e9283c6cc8535dbab1a9052ed96aba60402149b480862f",
+      "sha256": "6c0798182aa121eae6df17b9c1bf72ce1b8d12c187089493165c4366a455e05c",
       "sources": [
         {
           "sha256": "9644d5094b09647483cb1160b5befb57cf56fd43bda79a05cff52bb0e2fdd020"
@@ -230,7 +230,7 @@
     },
     "src/robot/example_usage/shaper/cpp/CMakeLists.txt": {
       "mode": 420,
-      "sha256": "7ef7a15e69d001a0d5bcf480315374241386709122fbbb64690444d46e5b269a",
+      "sha256": "4cc753aba1aec8b61ec30e1d95c353f3d05f2936365cca07deb5e923157e83fa",
       "sources": [
         {
           "sha256": "7ef7a15e69d001a0d5bcf480315374241386709122fbbb64690444d46e5b269a"
@@ -239,7 +239,7 @@
     },
     "src/robot/example_usage/shaper/cpp/README.md": {
       "mode": 420,
-      "sha256": "82cf26a2718d7668810582a595d978c7927f1f0035022d7ae9ed97a0be382d70",
+      "sha256": "b656c10c3326f2c295709a37d062940b97d388f129a9483907273489502ec2be",
       "sources": [
         {
           "sha256": "82cf26a2718d7668810582a595d978c7927f1f0035022d7ae9ed97a0be382d70"
@@ -311,7 +311,7 @@
     },
     "src/robot/example_usage/shaper/python/README.md": {
       "mode": 420,
-      "sha256": "43fd3239fdc112d6d77ad40a36da790ecf0651b6c351d95d3563b8fa17a1c819",
+      "sha256": "8a907189169274cdec0e85318de4da6df838500ec7253eb21ef4a6169cfb0443",
       "sources": [
         {
           "sha256": "43fd3239fdc112d6d77ad40a36da790ecf0651b6c351d95d3563b8fa17a1c819"
@@ -374,7 +374,7 @@
     },
     "src/robot/pyproject.toml": {
       "mode": 420,
-      "sha256": "001f53bf42fc8a3e3c7c4bca6fd52834a8478a5299222c4ba3d2b53532a1e3e3",
+      "sha256": "cee40e078373ebe023318c75df8128858328ecc5ebc1866af486978287a8e013",
       "sources": [
         {
           "sha256": "d693e620e72368a0d8c6e7a60578abd815a9620ef6ffc025682a9a263fb040ad"
@@ -383,7 +383,7 @@
     },
     "src/robot/requirements.txt": {
       "mode": 420,
-      "sha256": "0bc46cb160ad942d2ca054785742609cc72104ae209f25399957f910a19cce43",
+      "sha256": "63e0a3ecf24e2e527fe881a32d055a7b370cdcd7945f7beee6a6b589c156a679",
       "sources": [
         {
           "sha256": "5ccb034f7cef10b2ece9f57fa1e222b86bdd092df37156f37d269c9804e2ddeb"
@@ -595,9 +595,9 @@
   "repository": "reforge-robotics/reforge-interface",
   "schema_version": 1,
   "sdk_candidate": {
-    "filename": "reforge_core-3.1.3-cp311-cp311-manylinux_2_28_x86_64.whl",
-    "sha256": "1dedb75d48beb074cf1b34c9b41e32530850a4921006f9ca5f35f83f63cdb7c3",
-    "url": "https://files.pythonhosted.org/packages/64/97/85cbd2ae299570fca9371c5ef8ff9d31781481c45dc40499e79ecce08633/reforge_core-3.1.3-cp311-cp311-manylinux_2_28_x86_64.whl"
+    "filename": "reforge_core-3.1.4-cp311-cp311-manylinux_2_28_x86_64.whl",
+    "sha256": "075e8bc29913a7c563de61f9251e3a0bf0a496610b969469d97cc1400b8ebf3c",
+    "url": "https://files.pythonhosted.org/packages/ab/42/5543b13ddfc58a37065b6f7a739b391983b292ef3f15df9996bfea6316ff/reforge_core-3.1.4-cp311-cp311-manylinux_2_28_x86_64.whl"
   },
   "source_input_basis": "working_tree",
   "source_revision": "fb89af681e2c2f976ca146de0c2794c72646c197",
