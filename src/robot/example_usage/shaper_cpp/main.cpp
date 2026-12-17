@@ -13,9 +13,9 @@
 
 #include <builtin_interfaces/msg/duration.hpp>
 
-#include "reforge_core/control/shaper/backend/backend_configuration.hpp"
-#include "reforge_core/control/shaper/backend/backend_requests.hpp"
-#include "reforge_core/control/shaper/backend/native_shaper.hpp"
+#include "reforge_core/control/shaper/learned_model/backend_configuration.hpp"
+#include "reforge_core/control/shaper/learned_model/backend_requests.hpp"
+#include "reforge_core/control/shaper/learned_model/native_shaper.hpp"
 #include "reforge_core/control/shaper/ros2/joint_trajectory_adapter.hpp"
 
 #ifndef SHAPER_CPP_DEFAULT_MODEL_DIRECTORY
