@@ -11,6 +11,10 @@ The COBOTTA PRO 900 URDF and 14 DAE meshes are bundled. The vendored ORiN b-CAP 
 
 ## Install
 
+Use Python 3.11 or 3.12 for these examples. The install selects a compatible
+SDK release before 3.1.5. If you use Python 3.13 or newer, create a Python
+3.12 environment for this checkout.
+
 Run these commands from the repository root:
 
 ```bash
