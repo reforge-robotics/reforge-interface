@@ -1,20 +1,21 @@
 # Public robot package
 
 This directory is an installable `robot` package containing one selected
-adapter and its public resources. Install it from this directory with:
+adapter and its public resources. Use CPython 3.12 or 3.13 on Linux with
+Reforge Core SDK 3.1.5 or later.
 
 The UF850 URDF and 14 mesh files retain pinned upstream provenance. Their inclusion does not claim live-hardware qualification.
 
 ```bash
-python -m pip install -r requirements.txt
-python -m pip install -e .
+python -m pip install --only-binary=reforge-core -r requirements.txt
+python -m pip install --only-binary=reforge-core -e .
 ```
 
 To use the local browser app, install its optional dependencies and start the
 selected adapter's app command:
 
 ```bash
-python -m pip install -e ".[app]"
+python -m pip install --only-binary=reforge-core -e ".[app]"
 reforge-interface app
 ```
 
@@ -39,7 +40,8 @@ The installed command is `reforge-interface`; the former `reforge-robot`
 command has no compatibility alias. The existing `reforge-robot` settings
 directory is preserved, so saved settings need no migration.
 
-The Calibrate view offers Joint Tracker, Shaper, Backlash, and PD Tuner.
+The Calibrate view offers Joint Tracker, Shaper, Backlash, and PD Tuner
+according to the selected adapter's capabilities.
 Backlash defaults to capture plus Cloud identification for the Zero product,
 with capture-only available; its API model family remains `backlash`. This app
 does not offer Backlash fine tuning or activate compensation. PD Tuner captures

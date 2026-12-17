@@ -1,10 +1,10 @@
-# Hardware-free C++ Covalent Shaper example
+# Hardware-free C++ Shaper example
 
 This example runs all four controller modes without connecting to a robot. It
 is an installed-package consumer: CMake discovers the C++ SDK bundled in the
 installed `reforge-core` wheel with
 `find_package(ReforgeShaper CONFIG REQUIRED)` and links the public
-`ReforgeShaper::backend` target. The Python extension and C++ SDK therefore come
+`ReforgeShaper::interface` target. The Python extension and C++ SDK therefore come
 from one versioned artifact. A Reforge source checkout and loader-path overrides
 are not required.
 
@@ -16,13 +16,13 @@ executable at build time and invoked only when plots are requested.
 
 ## Install
 
-Create an environment and install the wheel plus the example-only plotting
-dependency:
+Use CPython 3.12 or 3.13 to create an environment and install the SDK wheel
+plus the example-only plotting dependency:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade 'reforge-core>=3.1.3,<3.1.5' matplotlib
+python -m pip install --upgrade --only-binary=reforge-core "reforge-core>=3.1.5" matplotlib
 python -m pip install "nlohmann-json==3.12.0"
 ```
 
@@ -119,6 +119,6 @@ Reforge source or build tree.
 The example's process-based plotting adapter invokes the user's Python 3 and
 Matplotlib installation only at runtime. Python development headers and NumPy
 are not build dependencies, and plotting dependencies are not exposed by the
-installed `ReforgeShaper::backend` target. Consumer qualification rejects
+installed `ReforgeShaper::interface` target. Consumer qualification rejects
 unresolved libraries, LibTorch, Torch paths, Reforge source/build paths, robot
 SDKs, and network dependencies in the executable closure.
