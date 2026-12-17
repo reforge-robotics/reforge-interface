@@ -24,11 +24,11 @@ Before opening a change:
 3. Set the robot constants and implement the required SDK methods.
 4. Adjust the sample KineCal configuration for the robot's end-effector and
    probe links.
-5. From the repository root, install the package with:
+5. From the repository root, install the package using CPython 3.12 or 3.13:
 
    ```bash
-   pip install -r src/robot/requirements.txt
-   pip install -e src/robot
+   python -m pip install --only-binary=reforge-core -r src/robot/requirements.txt
+   python -m pip install --only-binary=reforge-core -e src/robot
    ```
 
 ## Local calibration app
@@ -37,7 +37,7 @@ Install the optional app dependencies and launch the selected adapter's
 browser-based local app:
 
 ```bash
-pip install -e "src/robot[app]"
+python -m pip install --only-binary=reforge-core -e "src/robot[app]"
 reforge-interface app
 ```
 
