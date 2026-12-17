@@ -11,6 +11,10 @@ The Almond Axol adapter requires Python 3.12. Hardware and KineCal qualification
 
 ## Install
 
+Use Python 3.11 or 3.12 for these examples. The install selects a compatible
+SDK release before 3.1.5. If you use Python 3.13 or newer, create a Python
+3.12 environment for this checkout.
+
 Run these commands from the repository root:
 
 ```bash

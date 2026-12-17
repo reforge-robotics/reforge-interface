@@ -1,6 +1,7 @@
 # Python Covalent Shaper Example
 
-Run the hardware-free Python example from the repository root:
+Install the SDK from the repository requirements using Python 3.11 or 3.12,
+then run the hardware-free example from the repository root:
 
 ```bash
 source .venv/bin/activate
