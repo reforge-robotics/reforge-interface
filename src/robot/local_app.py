@@ -161,7 +161,8 @@ def main(
         provider = CanonicalCalibrationProvider(
             module=selected_module,
             integration_id=selected_id,
-            resource_package="robot",
+            # In-repo integrations own their URDF package; a flattened export is "robot".
+            resource_package=str(selected_module.__package__ or "robot"),
             api_token=api_token,
             sdk_token=os.environ.get("REFORGE_SDK_TOKEN"),
             capture_only=args.capture_only,
