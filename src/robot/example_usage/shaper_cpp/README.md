@@ -22,7 +22,8 @@ On Ubuntu 24.04 with ROS 2 Jazzy sourced, the install helper first configures
 Reforge's signed public APT source using
 `https://reforge-robotics.github.io/reforge-core-cpp/setup.sh`, then installs
 the pinned base and ROS 2 companion packages. Keep those versions for this
-checkout; the example requires the Shaper C++ SDK before 3.1.5:
+checkout. The example requires the Shaper C++ SDK 3.1.5 or newer and a
+ROS 2 companion package with the same version:
 
 ```bash
 ./install_reforge_shaper.sh
