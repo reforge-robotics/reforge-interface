@@ -21,9 +21,9 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 ARG ROBOT_INTEGRATION_ID=yaskawa_sdk
-ARG SDK_CANDIDATE_URL=https://files.pythonhosted.org/packages/64/97/85cbd2ae299570fca9371c5ef8ff9d31781481c45dc40499e79ecce08633/reforge_core-3.1.3-cp311-cp311-manylinux_2_28_x86_64.whl
-ARG SDK_CANDIDATE_SHA256=1dedb75d48beb074cf1b34c9b41e32530850a4921006f9ca5f35f83f63cdb7c3
-ARG SDK_CANDIDATE_FILENAME=reforge_core-3.1.3-cp311-cp311-manylinux_2_28_x86_64.whl
+ARG SDK_CANDIDATE_URL=https://files.pythonhosted.org/packages/ab/42/5543b13ddfc58a37065b6f7a739b391983b292ef3f15df9996bfea6316ff/reforge_core-3.1.4-cp311-cp311-manylinux_2_28_x86_64.whl
+ARG SDK_CANDIDATE_SHA256=075e8bc29913a7c563de61f9251e3a0bf0a496610b969469d97cc1400b8ebf3c
+ARG SDK_CANDIDATE_FILENAME=reforge_core-3.1.4-cp311-cp311-manylinux_2_28_x86_64.whl
 ENV REFORGE_ROBOT_DATA_DIR=/opt/reforge-interface/src/robot/data \
     REFORGE_ROBOT_MODELS_DIR=/opt/reforge-interface/src/robot/models
 
