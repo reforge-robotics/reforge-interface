@@ -4,6 +4,9 @@ project(standard_bots_shaper_example LANGUAGES CXX)
 find_package(ament_cmake REQUIRED)
 find_package(trajectory_msgs REQUIRED)
 find_package(ReforgeShaper 2.0.9 CONFIG REQUIRED)
+if(ReforgeShaper_VERSION VERSION_GREATER_EQUAL "3.1.5")
+  message(FATAL_ERROR "This example requires a Reforge Shaper SDK before 3.1.5.")
+endif()
 find_package(ReforgeShaperRos2 CONFIG REQUIRED)
 
 set(STANDARD_BOTS_MODEL_DIRECTORY
