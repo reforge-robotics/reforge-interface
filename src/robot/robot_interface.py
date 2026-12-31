@@ -1,10 +1,13 @@
 # src/robot/robot_interface.py
 # Author: Reforge Robotics (Nosa Edoimioya)
-# Description: Specific code to create calibration interface for any Python Robot.
+# Description: Calibration interface for the I2RT YAM Pro (six arm axes over CAN).
 # Version: 2.0
 
 import argparse
-from collections.abc import Iterator, Mapping
+import os
+import time
+import weakref
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from importlib.resources import as_file, files
 from pathlib import Path
@@ -20,46 +23,45 @@ from reforge_core.calibration.paths import (
 )
 from reforge_core.calibration.run_helpers import RobotInterfaceFactory
 
-# ------NOTES-----
-# 1. Where you see the #{~.~} symbol, you need to make a change. Use Ctrl+F to find all instances.
-# The general flow will be the following:
-#   a. Import the robot's Python SDK
-#   b. Change the BOT_ID, URDF_PATH, ROBOT_MAX_FREQ, and
-#      FULL_STRETCH_SHOULDER_ANGLE, FULL_STRETCH_XYZ, FULL_STRETCH_QUAT, and FULL_STRETCH_JOINTS constants
-#   c. Change the IS_DEGREES constant if the robot uses degrees instead of radians
-#   d. Change the code in the REQUIRED METHODS section to use the robot's SDK
-#   e. If the robot has independently selected subsystems, configure subsystem_id and subsystem_id_values below.
-# 2. The REQUIRED METHODS section contains methods that must be implemented for the robot to work with the
-#    system identification and calibration workflow. The rest of the methods are pre-defined and should not
-#    need to be changed.
-# 3. The code contains examples for Standard Bots' robots, which can be used as a reference.
-# 4. If you opt to use ROS for publishing joint positions, you can use the ros_manager.py file
-# in the robots folder. See detailed instructions in that file.
+# How the two control loops fit together (details in urdf/yam-pro/README.md):
+#   Reforge streams targets from the main thread through command_servo_j().
+#   i2RT's own threads resend the newest target to the motors over CAN and
+#   store the newest feedback. This adapter only writes targets and reads state.
 
-# {~.~} Import robot's Python SDK with required modules here
-
-# ------------------------------- EXAMPLE -------------------------------
-# from standardbots import StandardBotsRobot, models
-# https://docs.standardbots.com/docs/latest/-/rest/intro/configuring-sdk
-# -----------------------------------------------------------------------
-
-
-# User constants - EDITS REQUIRED
-INTEGRATION_ID = "template"
-# {~.~} [CHANGE TO ROBOT's ID PER SUBSYSTEM, IF NECESSARY] - e.g. {"left": "ID1", "right": "ID2"}
-# CLI override: --robot_id ID1 ID2 (see run.py --help)
+INTEGRATION_ID = "yam-pro"
+# Reforge supplies the lab capture name with --robot_id.
 BOT_ID: dict[str | None, str] = {None: ""}
-URDF_PATH = "urdf/test_robot.urdf"  # {~.~} [CHANGE TO YOUR ROBOT'S URDF FILE PATH]
-ROBOT_MAX_FREQ = 250  # {~.~} [CHANGE TO ROBOT'S MAX SAMPLING FREQUENCY] in [Hz]
+URDF_PATH = "urdf/yam-pro/yam_pro_shaper.urdf"
+# 200 Hz matches the SDK's default calibration rate and is the fastest rate the
+# Reforge IMU can stream. i2RT's CAN rate is not fixed, so check it in the lab.
+ROBOT_MAX_FREQ = 200  # [Hz]
 
-# Fully stretched position of the robot for calibration.
-FULL_STRETCH_XYZ = [1.28989, 0.36866, 0.171]  # {~.~} [m]
-FULL_STRETCH_QUAT = [0.499, 0.499, 0.499, 0.499]  # {~.~} [1]
-FULL_STRETCH_JOINTS = [0.0, np.pi / 2, 0.0, 0.0, 0.0, 0.0]  # {~.~} [rad]
-FULL_STRETCH_POSE_OVERRIDE = None  # {~.~} list of home pose (xyz and quaternion) to override additional height not in base height
+# Extended calibration pose. All three values describe the same pose: XYZ and
+# QUAT are the URDF forward kinematics of JOINTS at the default TCP link, "gripper".
+FULL_STRETCH_JOINTS = [0.0, 3.0, 2.9, 0.0, 0.0, 0.0]  # [rad]
+FULL_STRETCH_XYZ = [0.640155, 0.000001, 0.174857]  # [m]
+FULL_STRETCH_QUAT = [0.524365, -0.524365, 0.474386, -0.474386]  # [qx, qy, qz, qw]
+FULL_STRETCH_POSE_OVERRIDE = None
 
 # General constants
-IS_DEGREES = False  # {~.~} [CHANGE TO TRUE IF ROBOT USES DEGREES]
+IS_DEGREES = False  # i2RT already uses radians, so nothing is converted.
+
+# End effector fitted to the arm. i2RT needs it for gravity compensation and for
+# the motor count, and may move the gripper while connecting. It has no default,
+# because a wrong value makes the arm sag. See urdf/yam-pro/README.md.
+GRIPPER_ENV = "YAM_PRO_GRIPPER"
+
+# Point-to-point motion. i2RT has no speed limit of its own.
+MAX_MOVE_SPEED_RAD_S = 1.0  # Peak joint speed at speed=100 [rad/s]
+MOVE_SETTLE_TIMEOUT_S = 3.0  # Time allowed to arrive after the last target [s]
+MOVE_TOLERANCE_RAD = 0.05  # Same joint tolerance as the SDK qualification [rad]
+MOVE_SETTLED_SPEED_RAD_S = 0.1  # [rad/s]
+
+# i2RT silently clips targets that pass a joint limit. Moves may overshoot by this
+# much, because a resting arm can read slightly past a limit; servo targets may not.
+MOVE_LIMIT_TOLERANCE_RAD = 0.02  # [rad]
+SERVO_LIMIT_TOLERANCE_RAD = 1e-6  # Rounding only [rad]
+MAX_SERVO_STEP_RAD = 0.1  # Largest accepted jump between two servo targets [rad]
 
 # For a single-subsystem robot (e.g., single arm), keep None/None to preserve its existing paths
 # and unscoped data. For multiple subsystems, set subsystem_id to the selected
@@ -73,8 +75,6 @@ DEFAULT_SUBSYSTEM_ID = subsystem_id
 # Keep this configured default stable while subsystem_id tracks the active choice.
 
 
-# {~.~} OPTIONAL: Derive side-specific settings in this function from the selected ID.
-# subsystem_path() must start from unscoped base roots.
 def _configure_subsystem(selected_subsystem_id: str | None) -> None:
     """Validate and select the active subsystem for this module.
 
@@ -88,12 +88,39 @@ def _configure_subsystem(selected_subsystem_id: str | None) -> None:
 
     validate_subsystem_identity(selected_subsystem_id, subsystem_id_values)
     subsystem_id = selected_subsystem_id
-    # {~.~} Set the hardware channel and local joint names/order for this ID.
-    # {~.~} Set the selected model/TCP and calibration start poses.
-    # {~.~} Derive data and sim roots from unscoped bases via subsystem_path().
 
 
 _configure_subsystem(DEFAULT_SUBSYSTEM_ID)  # Initialize direct/static callers.
+
+
+def connect_i2rt(channel: str, gripper: str) -> Any:
+    """Connect to a YAM Pro through i2RT, holding the pose it starts in.
+
+    This is the only place that imports i2RT, so the simulator, the CLI help, and
+    the tests (which pass their own ``vendor_factory``) run without it.
+
+    Args:
+        channel: SocketCAN interface name, for example ``can0``.
+        gripper: i2RT gripper name, for example ``linear_4310`` or ``no_gripper``.
+
+    Returns:
+        A running i2RT ``MotorChainRobot``.
+    """
+    from i2rt.robots.get_robot import get_yam_robot
+    from i2rt.robots.utils import ArmType, GripperType
+
+    return get_yam_robot(
+        channel=channel,
+        arm_type=ArmType.YAM_PRO,  # i2RT defaults to the standard YAM.
+        gripper_type=GripperType.from_string_name(gripper),
+        zero_gravity_mode=False,  # i2RT defaults to letting the arm float.
+    )
+
+
+def _close_vendor(vendor: Any) -> None:
+    """Close i2RT. The motors stop holding the arm shortly afterwards."""
+    print("Closing YAM Pro: support the arm, it will stop holding its pose.")
+    vendor.close()
 
 
 @contextmanager
@@ -122,32 +149,39 @@ def prepare_cli_session(
         model_path = resources.enter_context(
             as_file(files("robot").joinpath(URDF_PATH))
         )
-        # {~.~} Prepare the selected URDF and its meshes, registering resources here.
 
-        def create_interface(**kwargs: Any) -> RobotInterface:
-            """Create a robot interface for this CLI session.
-
-            Args:
-                **kwargs: Constructor arguments supplied by the robot launcher.
-
-            Returns:
-                The initialized interface for the selected subsystem.
-
-            Raises:
-                NotImplementedError: Until robot-specific construction is added.
-            """
-            # {~.~} Construct the interface, register its idempotent close with
-            # resources.callback immediately after construction, then return it.
-            raise NotImplementedError(
-                "Implement the robot-specific CLI interface factory."
+        # The SDK checks these parameter names to decide whether the
+        # --imu-comm-mode and --imu-usb-port options are supported.
+        def create_interface(
+            robot_ip: str,
+            *,
+            ext_token: str = "",
+            use_reforge_imu: bool = USE_REFORGE_IMU,
+            imu_comm_mode: Literal["ble", "usb", "virtual"] = DEFAULT_IMU_COMM_MODE,
+            imu_record_mode: Literal["streaming", "logging"] = DEFAULT_IMU_RECORD_MODE,
+            imu_usb_port: str | None = None,
+            **kwargs: Any,
+        ) -> RobotInterface:
+            """Connect one interface and close it when the CLI session ends."""
+            interface = RobotInterface(
+                robot_ip=robot_ip,
+                ext_token=ext_token,
+                use_reforge_imu=use_reforge_imu,
+                imu_comm_mode=imu_comm_mode,
+                imu_record_mode=imu_record_mode,
+                imu_usb_port=imu_usb_port,
+                urdf_path=model_path,
+                **kwargs,
             )
+            resources.callback(interface.close)
+            return interface
 
         yield create_interface, model_path
 
 
 DATA_LOCATION_PREFIX = str(
     subsystem_path("src/robot/data", subsystem_id, subsystem_id_values)
-)  # {~.~} [CHANGE TO LOCATION DESIRED - will be robot/DATA_LOCATION_PREFIX/*]
+)
 SIM_DATA_LOCATION_PREFIX = str(
     subsystem_path(
         Path(__file__).resolve().parent / "data" / "sim",
@@ -155,55 +189,34 @@ SIM_DATA_LOCATION_PREFIX = str(
         subsystem_id_values,
     )
 )
-DEFAULT_TCP_PAYLOAD = 0.0  # {~.~} [CHANGE IF THE DEFAULT PAYLOAD IS NON_ZERO]
-TCP_LINK_NAME: str | None = None  # {~.~} [SET TO THE URDF LINK AT THE PHYSICAL TCP]
+DEFAULT_TCP_PAYLOAD = 0.0  # Extra mass beyond the URDF's gripper [kg]
+TCP_LINK_NAME: str | None = None  # The SDK default resolves to "gripper".
 
-MAX_ROBOT_JOINTS_BANDWIDTH = (
-    5.0  # {~.~} Servo motor bandwidth. Leave as is if you don't know [Hz]
-)
+MAX_ROBOT_JOINTS_BANDWIDTH = 5.0  # Scaffold default; not measured on this arm [Hz]
 
-# {~.~} IMU information
+# IMU information. USB is the default because the ordinary calibrate command has no
+# IMU option, and "virtual" would record zeros without any error.
 USE_REFORGE_IMU = True
-DEFAULT_IMU_COMM_MODE: Literal["ble", "usb", "virtual"] = "virtual"
+DEFAULT_IMU_COMM_MODE: Literal["ble", "usb", "virtual"] = "usb"
 DEFAULT_IMU_RECORD_MODE: Literal["streaming", "logging"] = "streaming"
 DEFAULT_IMU_RECORD_FREQUENCY_HZ = ROBOT_MAX_FREQ
 
 
 class RobotInterface(ArmClient):
-    """Provide a concrete robot implementation for system identification and calibration.
+    """Drive the six arm axes of an I2RT YAM Pro for Shaper calibration.
 
-    ``subsystem_id`` and ``subsystem_id_values`` mirror the module-level
-    declarations above. Use ``None``/``None`` for legacy unscoped operation;
-    for a multi-subsystem robot, derive hardware and model selection from the
-    same selected ID so local calibration paths and Cloud identity stay aligned.
-    Joint indices are local to the selected subsystem, not global robot indices.
+    Joint order is ``joint1`` to ``joint6``, in radians, in both directions. A
+    fitted gripper is held where it was at connection and is never actuated.
 
-    Args:
-        robot_ip: Live robot internet protocol address.
-        tcp_payload: Optional payload of the robot for NN prediction of
-            payload changes.
-        tcp_payload_com: Optional 3x1 center of mass location of the
-            payload, defined relative to the origin of the TCP [meters].
-        local_ip: Local internet protocol address for networked setups.
-        ext_token: Robot maker SDK credential, from ``REFORGE_EXT_TOKEN``.
-        robot_id: Identifier for the robot in the control stack.
-
-    Side Effects:
-        Loads the robot model from the configured Unified Robot Description Format file.
-        Connects to the robot hardware.
-
-    Raises:
-        ValueError: If the simulator sentinel is passed to the hardware adapter.
-        RuntimeError: If the robot connection fails or required telemetry is missing.
-        ValueError: If reported joint counts do not match the loaded model.
-
-    Preconditions:
-        The robot software development kit is installed and the Unified Robot
-        Description Format file path is valid.
+    Always call ``close()``. i2RT's threads keep Python alive until then.
     """
 
     subsystem_id: str | None = subsystem_id
     subsystem_id_values: tuple[str, ...] | None = subsystem_id_values
+
+    # Class defaults, so close() is safe even before a connection exists.
+    _close_once: weakref.finalize | None = None
+    _last_target: np.ndarray | None = None  # Target i2RT is holding [rad].
 
     # Python captures defaults when __init__ is defined. If TCP links vary by
     # subsystem, use None and resolve the active link inside __init__.
@@ -223,51 +236,54 @@ class RobotInterface(ArmClient):
         tcp_payload_com: Sequence[float] | None = None,
         tcp_link_name: str | None = TCP_LINK_NAME,
         urdf_path: str | Path | None = None,
+        imu_usb_port: str | None = None,
+        gripper: str | None = None,
+        vendor_factory: Callable[[str, str], Any] = connect_i2rt,
     ) -> None:
-        """Initialize the robot interface and load the URDF model.
+        """Load the model, connect to the arm, and hold its current pose.
 
         Args:
-            robot_ip: Live robot IP address.
-            local_ip: Local machine IP address if required by the SDK.
-            ext_token: Robot maker SDK credential, from ``REFORGE_EXT_TOKEN``.
-                api_token: Reforge API token.
-            robot_id: Reforge robot ID (most cases) or SDK identifier used by the control stack.
-            use_reforge_imu: Whether to use the built-in Reforge IMU backend
-                when `imu_recorder` is not supplied.
-            imu_record_mode: Reforge IMU acquisition backend used when
-                `imu_recorder` is not supplied.
-            imu_comm_mode: Reforge IMU communication backend used when
-                `imu_recorder` is not supplied.
-            imu_record_frequency_hz: Reforge IMU recording frequency [Hz] used
-                when `imu_recorder` is not supplied.
-            imu_recorder: Optional vendor-specific recorder supplied directly
-                by an application or integration test.
+            robot_ip: SocketCAN interface name, for example ``can0``.
+            local_ip: Unused; accepted because the SDK passes it.
+            ext_token: Unused; accepted because the SDK passes it.
+            api_token: Reforge API token.
+            robot_id: Reforge robot ID.
+            use_reforge_imu: Whether to use the Reforge IMU.
+            imu_record_mode: Reforge IMU acquisition mode.
+            imu_comm_mode: Reforge IMU connection.
+            imu_record_frequency_hz: Reforge IMU recording frequency [Hz].
+            imu_recorder: Optional recorder used instead of the Reforge IMU.
             tcp_payload: Payload mass attached at the TCP [kg].
             tcp_payload_com: Optional payload center of mass in TCP coordinates [m].
             tcp_link_name: Optional URDF link to use as the default TCP frame.
-            urdf_path: Optional filesystem path overriding the bundled robot model.
-
-        Side Effects:
-            Loads the URDF model and connects to robot hardware.
+            urdf_path: Optional filesystem path overriding the bundled model.
+            imu_usb_port: Optional serial port of the Reforge IMU.
+            gripper: i2RT gripper name. Defaults to ``YAM_PRO_GRIPPER``.
+            vendor_factory: Creates the i2RT client; tests pass a fake here.
 
         Raises:
-            ValueError: If the simulator sentinel, configured TCP link, payload,
-                or reported joint count is invalid.
-            RuntimeError: If the robot connection fails.
-
-        Preconditions:
-            The URDF file is available and the SDK is installed.
+            ValueError: If the channel or the gripper setting is missing.
+            RuntimeError: If connecting fails or the feedback is unusable.
         """
         if robot_ip == "sim":
             raise ValueError(
                 "RobotInterface is hardware-only; construct simulator mode "
                 "through reforge_core.calibration.run_helpers."
             )
+        if not robot_ip.strip():
+            raise ValueError("Pass the CAN interface name, for example can0.")
+        gripper = gripper or os.environ.get(GRIPPER_ENV, "").strip()
+        if not gripper:
+            raise ValueError(
+                f"Set {GRIPPER_ENV} to the fitted gripper, for example linear_4310 "
+                "or no_gripper. Some grippers move while connecting."
+            )
 
         super().__init__(
-            name="My Robot", recording_data_frequency_hz=ROBOT_MAX_FREQ
-        )  # {~.~} [Edit with your robot's name and sampling frequency]
+            name="I2RT YAM Pro", recording_data_frequency_hz=ROBOT_MAX_FREQ
+        )
 
+        self._held_gripper: list[float] = []
         self.gripper_used = False
         self.max_sampling_frequency_hz = ROBOT_MAX_FREQ
         self.data_folder_prefix = DATA_LOCATION_PREFIX
@@ -304,63 +320,11 @@ class RobotInterface(ArmClient):
 
         self.use_reforge_imu = use_reforge_imu
 
-        # Reforge API and robot ID token is needed for "joint_tracker" product
-        # Add it in the CLI with `--identify`
         self.reforge_api_token = api_token
-        try:
-            # {~.~} Instantiate live robot mode
-            self.robot = None  # [CHANGE THIS LINE]
+        self.id = BOT_ID[subsystem_id] if robot_id is None else robot_id
 
-            # ------------------- EXAMPLE --------------------
-            # self.robot = StandardBotsRobot(
-            #     url=robot_ip,
-            #     token=ext_token,
-            #     robot_kind=StandardBotsRobot.RobotKind.Live,
-            # )
-            # ------------------------------------------------
-
-            # {~.~} Enable ROS control, if necessary
-            # [YOUR CODE HERE]
-
-            # ------------------------------ EXAMPLE -------------------------------
-            # with self.robot.connection():
-            #     ## Set teleoperation/ROS control state
-            #     self.robot.ros.control.update_ros_control_state(
-            #         models.ROSControlUpdateRequest(
-            #             action=models.ROSControlStateEnum.Enabled,
-            #             # to disable: action=models.ROSControlStateEnum.Disabled,
-            #         )
-            #     )
-
-            #     # Get teleoperation state
-            #     self.state = self.robot.ros.status.get_ros_control_state().ok()
-            #     # Enable the robot, make sure the E-stop is released before enabling
-            #     print("Enabling live robot...")
-            # -----------------------------------------------------------------------
-
-            # {~.~} Unbrake the robot if not operational
-            # [YOUR CODE HERE]
-
-            # --------------- EXAMPLE -----------------
-            # self.robot.movement.brakes.unbrake().ok()
-            # -----------------------------------------
-
-            # Set ID for robot
-            self.id = BOT_ID[subsystem_id] if robot_id is None else robot_id
-
-            # Should be equivalent to Dynamics model joints
-            num_joints_sdk = len(self._get_joint_positions())
-            if num_joints_sdk != self.num_joints:
-                raise RuntimeError(
-                    f"Number of robot joints in URDF ({self.num_joints}) is not equivalent to the number"
-                    f"of joints returned by the robot SDK ({num_joints_sdk})."
-                )
-            self.pose_length = len(self.get_tcp_pose())
-
-        except Exception as e:
-            # Print exception error message
-            raise RuntimeError(f"Error getting {robot_ip} operational: {str(e)}")
-
+        # Set up the IMU manager before connecting, so a bad IMU setting is
+        # reported while the motors are still off. This opens no IMU connection.
         if not self.imu_manager_is_loaded:
             selected_imu_recorder = imu_recorder
             if selected_imu_recorder is None and not self.use_reforge_imu:
@@ -372,7 +336,88 @@ class RobotInterface(ArmClient):
                 imu_comm_mode=imu_comm_mode,
                 imu_record_frequency_hz=imu_record_frequency_hz,
                 imu_recorder=selected_imu_recorder,
+                imu_usb_port=imu_usb_port,
             )
+
+        try:
+            self.robot = vendor_factory(robot_ip, gripper)
+            # Runs once, on close() or when this object is discarded. The SDK
+            # qualification discards interfaces without calling close().
+            self._close_once = weakref.finalize(self, _close_vendor, self.robot)
+            self._read_held_gripper()
+            self._last_target = np.asarray(self._get_joint_positions())
+            self.pose_length = len(self.get_tcp_pose())
+        except BaseException as error:
+            try:
+                self.close()
+            except Exception as close_error:
+                error.add_note(f"Closing i2RT also failed: {close_error!r}")
+            if not isinstance(error, Exception):
+                raise
+            raise RuntimeError(
+                f"Could not connect to the YAM Pro on {robot_ip}: {error}"
+            ) from error
+
+    def close(self) -> None:
+        """Stop i2RT and release the CAN bus. Safe to call more than once.
+
+        The motors stop holding the arm shortly afterwards, so support it first.
+        """
+        self.robot = None
+        self._last_target = None
+        if self._close_once is not None:
+            self._close_once()
+
+    def _vendor(self) -> Any:
+        """Return the open i2RT client, or raise when there is none.
+
+        i2RT keeps returning its last reading after a normal close, so a closed
+        interface must refuse reads itself.
+        """
+        if self.robot is None:
+            raise RuntimeError("The YAM Pro is not connected.")
+        return self.robot
+
+    def _read_held_gripper(self) -> None:
+        """Check the motor count and remember the gripper position to hold."""
+        motors = int(self._vendor().num_dofs())
+        if motors not in (self.num_joints, self.num_joints + 1):
+            raise RuntimeError(
+                f"i2RT reports {motors} motors; expected {self.num_joints}, "
+                "or one more with a gripper."
+            )
+        if motors > self.num_joints:
+            held = np.asarray(self._vendor().get_observations()["gripper_pos"], float)
+            if held.shape != (1,) or not np.all(np.isfinite(held)):
+                raise RuntimeError(f"Unusable gripper feedback from i2RT: {held!r}")
+            self._held_gripper = held.tolist()
+
+    def _checked_target(
+        self, target_joints: Sequence[float] | np.ndarray, limit_tolerance_rad: float
+    ) -> np.ndarray:
+        """Return a finite six-joint target inside the joint limits [rad]."""
+        target = np.array(target_joints, dtype=float)
+        if target.shape != (self.num_joints,) or not np.all(np.isfinite(target)):
+            raise ValueError(
+                f"Expected {self.num_joints} finite joint targets [rad], "
+                f"got {target_joints!r}."
+            )
+        lower, upper = (np.asarray(limit) for limit in self.model.joint_limits)
+        outside = (target < lower - limit_tolerance_rad) | (
+            target > upper + limit_tolerance_rad
+        )
+        if np.any(outside):
+            joint = int(np.flatnonzero(outside)[0])
+            raise ValueError(
+                f"joint{joint + 1} target {target[joint]:.4f} rad is outside "
+                f"[{lower[joint]:.4f}, {upper[joint]:.4f}] rad."
+            )
+        return np.clip(target, lower, upper)
+
+    def _send(self, target: np.ndarray) -> None:
+        """Hand one six-joint target to i2RT, which repeats it until the next."""
+        self._vendor().command_joint_pos(np.array([*target, *self._held_gripper]))
+        self._last_target = target
 
     def create_robot_imu_recorder(self) -> ImuRecorder:
         """Create the robot-native IMU adapter used when Reforge IMU is disabled.
@@ -414,7 +459,6 @@ class RobotInterface(ArmClient):
         """
         return self._urdf_path
 
-    # {~.~} REQUIRED METHODS
     def command_move_j(
         self,
         target_joints: np.ndarray | list[float] | tuple[float, ...],
@@ -422,34 +466,66 @@ class RobotInterface(ArmClient):
         speed: float = 50.0,
         wait: bool = True,
     ) -> int:
-        """Send a blocking/non-blocking point-to-point joint command using the
-        robot's native position control interface.
+        """Move all joints together to a target and wait for arrival.
+
+        i2RT applies any target at once and has no speed limit, so this sends a
+        smooth path that starts from the previous target, with zero speed at
+        both ends.
 
         Args:
-            target_joints: Target joint positions [rad] as a list or array.
-            speed: Speed percentage for the motion, if supported by the robot. Default is 50%.
-            wait: If `True`, block until the motion is complete. If `False`, return immediately after sending the command.
+            target_joints: Target joint positions [rad].
+            speed: Percentage of ``MAX_MOVE_SPEED_RAD_S``, above 0 and up to 100.
+            wait: Must be True.
 
         Returns:
-            An integer status code from the robot's command interface, if applicable.
-            If the robot does not provide a status code, return 0 for success or raise an exception for failure.
+            Zero on success.
+
+        Raises:
+            ValueError: If the target or the speed is invalid.
+            NotImplementedError: If ``wait`` is False.
+            RuntimeError: If i2RT stops or the arm does not arrive in time.
         """
-        if IS_DEGREES:
-            target_joints = list(np.rad2deg(angle) for angle in target_joints)
+        if not wait:
+            raise NotImplementedError("YAM Pro moves always wait for arrival.")
+        if not 0.0 < speed <= 100.0:
+            raise ValueError(f"speed must be above 0 and at most 100, got {speed}.")
+        target = self._checked_target(target_joints, MOVE_LIMIT_TOLERANCE_RAD)
+        self._vendor()
 
-        arm = self._require_connected_arm()  # noqa: F841
-        # ------------------------------------ EXAMPLE -------------------------------------
-        # update_request = models.ArmPositionUpdateRequest(
-        #     kind=models.ArmPositionUpdateRequestKindEnum.JointRotation,
-        #     joint_rotation=models.ArmJointRotations(
-        #         joints=target_joint)
-        # )
+        start = self._last_target
+        assert start is not None  # Set for as long as the vendor is connected.
+        # This path's peak speed is 1.875 times its average speed.
+        peak_speed_rad_s = MAX_MOVE_SPEED_RAD_S * speed / 100.0
+        duration_s = 1.875 * float(np.max(np.abs(target - start))) / peak_speed_rad_s
+        steps = max(1, int(np.ceil(duration_s * ROBOT_MAX_FREQ)))
+        began_s = time.monotonic()
+        for step in range(1, steps + 1):
+            x = step / steps
+            blend = x**3 * (10.0 - 15.0 * x + 6.0 * x**2)
+            self._send(start + blend * (target - start))
+            time.sleep(max(0.0, began_s + step / ROBOT_MAX_FREQ - time.monotonic()))
 
-        # response = arm.movement.position.set_arm_position(body=update_request).ok()
-        # ----------------------------------------------------------------------------------
+        self._wait_until_arrived(target)
+        return 0
 
-        # {~.~} Return 0 for success - edit after implementation and testing
-        return 1
+    def _wait_until_arrived(self, target: np.ndarray) -> None:
+        """Wait until the measured joints are at the target and nearly still."""
+        deadline_s = time.monotonic() + MOVE_SETTLE_TIMEOUT_S
+        while True:
+            q, qd, _ = self.get_joint_state()
+            error = np.abs(np.asarray(q) - target)
+            if (
+                np.max(error) <= MOVE_TOLERANCE_RAD
+                and np.max(np.abs(qd)) <= MOVE_SETTLED_SPEED_RAD_S
+            ):
+                return
+            if time.monotonic() >= deadline_s:
+                joint = int(np.argmax(error))
+                raise RuntimeError(
+                    f"YAM Pro did not settle at its target: joint{joint + 1} is "
+                    f"{error[joint]:.3f} rad away after {MOVE_SETTLE_TIMEOUT_S} s."
+                )
+            time.sleep(1.0 / ROBOT_MAX_FREQ)
 
     def command_move_pose(
         self,
@@ -460,55 +536,50 @@ class RobotInterface(ArmClient):
         wait: bool = True,
         locked_joints: Mapping[int, float] | None = None,
     ) -> int:
-        """Send a blocking/non-blocking point-to-point pose command using the
-        robot's native position control interface.
+        """Solve for the joints that reach a TCP pose, then move to them.
+
+        The path is straight in joint space, not in Cartesian space, and is not
+        checked for collisions.
 
         Args:
-            target_quat: Target TCP orientation as a quaternion `[qx, qy, qz, qw]` [-] in the robot's base frame.
-            target_xyz: Target TCP position `[x, y, z]` [m] in the robot's base frame.
-            speed: Speed percentage for the motion, if supported by the robot. Default is 50%.
-            wait: If `True`, block until the motion is complete. If `False`, return immediately after sending the command.
-            locked_joints: Simulator-only joint-index to fixed position map [rad].
+            target_quat: Target orientation ``[qx, qy, qz, qw]`` in the base frame.
+            target_xyz: Target position ``[x, y, z]`` in the base frame [m].
+            speed: Speed percentage; see ``command_move_j``.
+            wait: Must be True.
+            locked_joints: Simulator-only; must be None.
 
         Returns:
-            An integer status code from the robot's command interface, if applicable.
-            If the robot does not provide a status code, return 0 for success or raise an exception for failure.
+            Zero on success.
+
+        Raises:
+            ValueError: If the pose is malformed.
+            RuntimeError: If no joint solution is found. The arm does not move.
         """
         if locked_joints is not None:
             raise RuntimeError("locked_joints is only supported in simulator mode.")
+        pose = np.array([*target_xyz, *target_quat], dtype=float)
+        if len(target_xyz) != 3 or pose.shape != (7,) or not np.all(np.isfinite(pose)):
+            raise ValueError("Expected a finite [x, y, z] and [qx, qy, qz, qw].")
+        norm = float(np.linalg.norm(pose[3:]))
+        if abs(norm - 1.0) > 5e-3:
+            raise ValueError(f"Target quaternion must have unit length, got {norm}.")
+        pose[3:] /= norm
 
-        arm = self._require_connected_arm()  # noqa: F841
-
-        # ---------------------------------- EXAMPLE ------------------------------------
-        # quatx, quaty, quatz, quatw = target_quat
-        # move_quat = models.Orientation(
-        #                 kind=models.OrientationKindEnum.Quaternion,
-        #                 quaternion=models.Quaternion(x=quatx,
-        #                                              y=quaty,
-        #                                              z=quatz,
-        #                                              w=quatw
-        #                                              ),
-        #             )
-        # x, y, z = target_xyz
-        # move_xyz = models.Position(
-        #                 unit_kind=models.LinearUnitKind.Meters,
-        #                 x=x,
-        #                 y=y,
-        #                 z=z
-        #             )
-
-        # update_request = models.ArmPositionUpdateRequest(
-        #     kind=models.ArmPositionUpdateRequestKindEnum.TooltipPosition,
-        #     tooltip_position=models.PositionAndOrientation(
-        #         position=move_xyz,
-        #         orientation=move_quat)
-        # )
-
-        # response = arm.movement.position.set_arm_position(body=update_request).ok()
-        # ----------------------------------------------------------------------------------
-
-        # {~.~} Return 0 for success - edit after implementation and testing
-        return 1
+        # The solver can miss a reachable pose from a poor starting point, so try
+        # the extended pose too. It also returns its best miss, hence the report.
+        for seed in (self._get_joint_positions(), FULL_STRETCH_JOINTS):
+            joints, report = self.model.get_inverse_kinematics(
+                target_pose=pose,
+                initial_angles=np.asarray(seed, dtype=float),
+                tol=1e-4,
+                get_report=True,
+            )
+            if report.converged:
+                return self.command_move_j(joints, speed=speed, wait=wait)
+        raise RuntimeError(
+            f"No joint solution found for TCP pose {pose.round(4).tolist()}; "
+            "the arm was not moved."
+        )
 
     def command_servo_j(
         self,
@@ -516,222 +587,89 @@ class RobotInterface(ArmClient):
         *,
         wait: bool = False,
     ) -> int:
-        """Send one servo command in radians.
+        """Send one streamed joint target and return without waiting.
 
-        This function will be used to stream a sequence of positions in a for loop in the calibration routine.
+        A target past a joint limit is refused, because i2RT would clip it and
+        the recording would no longer match what the arm was told to do.
 
         Args:
-            target_joints: Target joint position [rad] as a list or array.
-            wait: If `True`, block until the motion is complete. If `False`, return immediately after sending the command.
+            target_joints: Target joint positions [rad].
+            wait: Must be False; the caller sets the stream timing.
 
         Returns:
-            An integer status code from the robot's command interface, if applicable.
-            If the robot does not provide a status code, return 0 for success or raise an exception for failure.
+            Zero when i2RT accepted the target.
+
+        Raises:
+            ValueError: If the target is invalid or jumps too far.
+            RuntimeError: If i2RT's control loop has stopped.
         """
-        arm = self._require_connected_arm()  # noqa: F841
-
-        # {~.~} Publish joint positions to the robot
-        # [YOUR CODE HERE -- see example below]
-
-        # ------------------------------ EXAMPLE ------------------------------
-        # cmd_q = list(q)
-        # if IS_DEGREES:
-        #     cmd_q = [np.rad2deg(value) for value in cmd_q]
-
-        # code = arm.set_servo_angle_j(
-        #     angles=cmd_q,
-        #     wait=wait,
-        # )
-        # ---------------------------------------------------------------------
-
-        # {~.~} Return 0 for success - edit after implementation and testing
-        return 1
+        if wait:
+            raise NotImplementedError("Use command_move_j to wait for arrival.")
+        target = self._checked_target(target_joints, SERVO_LIMIT_TOLERANCE_RAD)
+        self._vendor()
+        jump = float(np.max(np.abs(target - self._last_target)))
+        if jump > MAX_SERVO_STEP_RAD:
+            raise ValueError(
+                f"Servo target jumps {jump:.3f} rad; the limit is "
+                f"{MAX_SERVO_STEP_RAD} rad."
+            )
+        self._send(target)
+        return 0
 
     def enter_position_mode(self) -> Optional[int | None]:
-        """
-        Ensure the controller is in point-to-point position mode before issuing queued P2P moves.
-
-        Returns:
-            the mode/state codes so they can be inspected when debugging.
-        """
-        arm = self._require_connected_arm()  # noqa: F841
-
-        # ------------------------------ EXAMPLE ------------------------------
-        # arm.clean_error()
-        # arm.clean_warn()
-        # code_mode = arm.set_mode(0) # 0 = position mode
-        # code_state = arm.set_state(0) # start
-        # ----------------------------------------------------------------------
-
-        # {~.~} Return 0 for success - edit after implementation and testing
-        return 1
+        """Confirm that i2RT is running. It has one mode for moves and streams."""
+        self.get_joint_state()
+        return 0
 
     def enter_servo_mode(self) -> Optional[int | None]:
-        """Ensure the controller is set to servo control mode.
+        """Confirm that i2RT is running. It has one mode for moves and streams."""
+        self.get_joint_state()
+        return 0
 
-        Returns:
-            the mode/state codes so they can be inspected when debugging.
-        """
-        arm = self._require_connected_arm()  # noqa: F841
-
-        # ------------------------------ EXAMPLE ------------------------------
-        # code_en = arm.motion_enable(enable=True)
-        # code_mode = arm.set_mode(1)  # 1 = servo mode
-        # code_state = arm.set_state(0)  # start
-        # ----------------------------------------------------------------------
-
-        # {~.~} Return 0 for success - edit after implementation and testing
-        return 1
-
+    # Teaching mode, the flange button, and gripper motion are not supported. The
+    # matching action methods are inherited and raise NotImplementedError.
     def supports_teaching_mode(self) -> bool:
-        """Return whether the robot supports manual teaching mode.
-
-        Override this method when the robot SDK supports hand-guided teaching.
-
-        Returns:
-            `bool` indicating whether manual teaching mode is implemented.
-        """
+        """Return False: hand guiding is not implemented."""
         return False
-
-    def enter_teaching_mode(self) -> Optional[int | None]:
-        """Ensure the controller is set to manual teaching mode.
-
-        Override this method with the robot SDK's teaching-mode command.
-
-        Returns:
-            Vendor-specific mode/state code when available.
-        """
-        arm = self._require_connected_arm()  # noqa: F841
-
-        # {~.~} Enable manual teaching mode using the robot SDK.
-        # [YOUR CODE HERE]
-
-        # {~.~} Return 0 for success - edit after implementation and testing
-        return 1
 
     def supports_flange_button(self) -> bool:
-        """Return whether the robot exposes a readable flange button.
-
-        Override this method when the robot SDK exposes a button or equivalent
-        operator input near the tool flange.
-
-        Returns:
-            `bool` indicating whether flange-button reads are implemented.
-        """
-        return False
-
-    def read_flange_button_pressed(self) -> bool:
-        """Return whether the flange button is currently pressed.
-
-        Override this method with the robot SDK's flange-button read.
-
-        Returns:
-            `bool` indicating the current flange-button state.
-        """
-        arm = self._require_connected_arm()  # noqa: F841
-
-        # {~.~} Read the flange-button state using the robot SDK.
-        # [YOUR CODE HERE]
-
+        """Return False: no flange button is read."""
         return False
 
     def supports_close_gripper(self) -> bool:
-        """Return whether gripper opening and closing are implemented.
-
-        Override this method once hardware motion in ``gripper_closed`` is
-        implemented.
-
-        Returns:
-            False until this integration implements gripper motion.
-        """
+        """Return False: the gripper is held, never actuated."""
         return False
 
-    def gripper_closed(self, closed: bool) -> None:
-        """Close or fully open the gripper and wait for motion to finish.
+    def get_joint_state(self) -> tuple[list[float], list[float], list[float]]:
+        """Return i2RT's newest reading for the six arm joints.
 
-        Implementations must set ``self.gripper_used = True`` at the first
-        accepted gripper actuation, or during bring-up if the gripper is found
-        holding a payload. Once used, shutdown should require an explicit
-        operator choice to release the grasp. Bring-up may move the gripper only if
-        the vendor SDK does so while enabling the arm; document that motion and its
-        empty-jaw requirement.
-
-        Args:
-            closed: True closes until the endpoint or until holding an object;
-                False fully opens the gripper.
+        Returns:
+            Positions [rad], velocities [rad/s], and motor torque estimates [Nm].
 
         Raises:
-            NotImplementedError: Until this integration implements gripper motion.
+            RuntimeError: If i2RT is closed or stopped, or the reading is unusable.
         """
-        raise NotImplementedError("Gripper motion is unavailable in this integration.")
-
-    def get_joint_state(self) -> tuple[list[float], list[float], list[float]]:
-        """Return one joint state sample as ``(q, qd, tau)``.
-
-        Returns:
-            Tuple of three lists: joint positions `q` [rad], velocities `qd` [rad/s],
-            and efforts/currents `tau` [SDK units].
-        """
-        arm = self._require_connected_arm()  # noqa: F841
-        q: list[float] = []
-        qd: list[float] = []
-        tau: list[float] = []
-
-        # ------------------------------ EXAMPLE ------------------------------
-        # code, payload = arm.get_joint_states()
-        # if code != 0:
-        #     raise RuntimeError(f"get_joint_states returned code {code}")
-        # q, qd, tau = payload
-        # q = list(q[: self.num_joints])
-        # qd = list(qd[: self.num_joints])
-        # tau = list(tau[: self.num_joints])
-        # ----------------------------------------------------------------------
-
-        if not IS_DEGREES:
-            q = [np.deg2rad(value) for value in q]
-            qd = [np.deg2rad(value) for value in qd]
-
-        return q, qd, tau
+        reading = self._vendor().get_observations()
+        q, qd, tau = (
+            np.asarray(reading[key], dtype=float)
+            for key in ("joint_pos", "joint_vel", "joint_eff")
+        )
+        for name, values in (("position", q), ("velocity", qd), ("effort", tau)):
+            if values.shape != (self.num_joints,) or not np.all(np.isfinite(values)):
+                raise RuntimeError(f"Unusable joint {name} from i2RT: {values!r}")
+        return q.tolist(), qd.tolist(), tau.tolist()
 
     def get_tcp_pose(self) -> list[float]:
-        """Return TCP pose as ``[x, y, z, qx, qy, qz, qw]``.
+        """Return the TCP pose computed from the measured joints and the URDF.
 
         Returns:
-            List of 7 floats representing the TCP pose in meters for positions
-            and unitless normalized for quaternions.
+            ``[x, y, z, qx, qy, qz, qw]`` in the base frame, position in [m].
         """
-        position: list[float] = []
-        quat: list[float] = []
-        arm = self._require_connected_arm()  # noqa: F841
+        position, quaternion = self.model.get_forward_kinematics(
+            self._get_joint_positions()
+        )
+        return [*np.asarray(position).tolist(), *np.asarray(quaternion).tolist()]
 
-        # ------------------------------ EXAMPLE ------------------------------
-        # code, pose = arm.get_position_aa()
-
-        # if code != 0:
-        #     raise Exception(f"Unreliable TCP pose! Return code {code}")
-
-        # # Additional operations may be needed depending on pose return style
-        # # Decompose pose if necessary
-        # position, axang = pose[:3], pose[3:]
-
-        # # Convert position coordinates to meters
-        # position = [coord / 1000.0 for coord in position]
-
-        # # Convert rotation coordinates to radians, if necessary
-        # if not IS_DEGREES:
-        #     axang = [np.deg2rad(coord) for coord in axang]
-
-        # # Convert axis-angle to quaternion
-        # from scipy.spatial.transform import Rotation as R
-        # quat = R.from_rotvec(axang).as_quat().tolist()
-        # ----------------------------------------------------------------------
-
-        # Return tooltip pose as a list
-        return [*position, *quat]
-
-    # {~.~} END OF REQUIRED METHODS
-
-    # {~.~} OPTIONAL OVERRIDES
     def read_motor_gains(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Read proportional, integral, and derivative gains for each joint.
 
@@ -790,45 +728,3 @@ class RobotInterface(ArmClient):
             "RobotInterface.write_motor_gains() must be implemented "
             "when using the PD Tuner."
         )
-
-    def command_joint_trajectory(
-        self,
-        time_data: Sequence[float],
-        position_stream: Sequence[Sequence[float]],
-        velocity_stream: Sequence[Sequence[float]] | None = None,
-        acceleration_stream: Sequence[Sequence[float]] | None = None,
-        Ts: float = 1.0 / ROBOT_MAX_FREQ,
-    ) -> list[tuple[float, list[float]]]:
-        """Send one complete joint trajectory and return command timestamps.
-
-        *OVERRIDE* this method when the robot SDK supports a native trajectory
-        upload/stream API, requires velocity or acceleration feedforward, or
-        needs controller-specific readiness checks before publishing a full
-        trajectory. The default implementation delegates to `ArmClient`, which
-        streams each sample through `command_servo_j()` at the requested timing.
-
-        Args:
-            time_data: Command timestamps [s].
-            position_stream: Joint position commands [rad].
-            velocity_stream: Optional joint velocity commands [rad/s].
-            acceleration_stream: Optional joint acceleration commands [rad/s^2].
-            Ts: Sampling time [s].
-
-        Returns:
-            `list[tuple[float, list[float]]]` host publish timestamps [s] and
-            joint position commands [rad].
-        """
-        # {~.~} OPTIONAL: Only override this method if the robot SDK has a
-        # native trajectory upload/stream API or requires special handling for
-        # velocity/acceleration feedforward. Otherwise, the default
-        # implementation in `ArmClient` will stream each sample using
-        # `command_servo_j()` at the specified timing.
-        return super().command_joint_trajectory(
-            time_data=time_data,
-            position_stream=position_stream,
-            velocity_stream=velocity_stream,
-            acceleration_stream=acceleration_stream,
-            Ts=Ts,
-        )
-
-    # {~.~} END OF OPTIONAL OVERRIDES

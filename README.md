@@ -5,14 +5,18 @@ reviewed configuration, robot description, mesh, license, and example assets.
 The included adapter is a software integration bundle; this documentation does
 not claim that a particular robot, controller, or hardware setup is supported.
 
+For the I2RT YAM Pro adapter in this checkout, see the
+[YAM Pro README](src/robot/urdf/yam-pro/README.md).
+
 ## Target status
 
-This target is a contributor scaffold. Its placeholder hardware methods and sample model/configuration are not an operational robot integration.
+This target is the I2RT YAM Pro adapter for Shaper calibration. It has been tested offline only, not on a physical arm.
 
 ## Install
 
 Use CPython 3.12 or 3.13 on Linux. The package requires Reforge Core SDK
-3.1.5 or later. Run these commands from the repository root:
+3.1.5 or later. Minimal Ubuntu and WSL2 installs also need
+`sudo apt install -y libgomp1`. Run these commands from the repository root:
 
 ```bash
 python -m pip install --only-binary=reforge-core -r src/robot/requirements.txt

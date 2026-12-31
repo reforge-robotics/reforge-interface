@@ -1,3 +1,4 @@
+i2rt @ git+https://github.com/i2rt-robotics/i2rt.git@0ba03ab1bdcab1615c59a0033641fce0ddf665f2
 mcap-protobuf-support<0.6,>=0.5
 numpy<3,>=2
 pydantic
